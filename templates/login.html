@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+
+{% block title %}登入｜校園點餐系統{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-12 col-md-8 col-lg-6">
+    <div class="card shadow-sm">
+      <div class="card-body p-4 p-md-5 text-center">
+        <h1 class="h3 mb-2">校園點餐系統</h1>
+        <p class="text-secondary mb-4">選擇身分進入（測試用，無需註冊帳號）</p>
+
+        <div class="d-grid gap-3">
+          <form method="post" action="{{ url_for('login') }}">
+            <input type="hidden" name="role" value="student">
+            <button class="btn btn-primary btn-lg w-100" type="submit">以學生身分進入</button>
+          </form>
+          <form method="post" action="{{ url_for('login') }}">
+            <input type="hidden" name="role" value="merchant">
+            <button class="btn btn-outline-primary btn-lg w-100" type="submit">以商家身分進入</button>
+          </form>
+        </div>
+
+        <p class="small text-secondary mb-0 mt-4">學生可點餐，商家可新增餐點與查看訂單。</p>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
