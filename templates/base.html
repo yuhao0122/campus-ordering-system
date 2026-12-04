@@ -8,7 +8,13 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
-  {% include "partials/navbar.html" %}
+  {% if session.get('role') == 'student' %}
+    {% include "partials/navbar_student.html" %}
+  {% elif session.get('role') == 'merchant' %}
+    {% include "partials/navbar_merchant.html" %}
+  {% else %}
+    {% include "partials/navbar_guest.html" %}
+  {% endif %}
 
   <main class="container py-4">
     {% with messages = get_flashed_messages(with_categories=true) %}

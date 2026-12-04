@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+
+{% block title %}沒有權限｜校園點餐系統{% endblock %}
+
+{% block content %}
+<div class="card border-0 bg-light">
+  <div class="card-body text-center py-5">
+    <h1 class="h3 mb-2">403 · 沒有存取權限</h1>
+    <p class="text-secondary mb-4">目前身分無法使用這個功能。</p>
+    <a class="btn btn-primary" href="{{ url_for('menu') if session.get('role') == 'student' else url_for('merchant_products') }}">回到我的首頁</a>
+  </div>
+</div>
+{% endblock %}
