@@ -13,7 +13,7 @@
     <div class="card">
       <div class="card-header">新增商品</div>
       <div class="card-body">
-        <form method="post" action="{{ url_for('merchant_create_product') }}">
+        <form method="post" action="{{ url_for('merchant_create_product') }}" enctype="multipart/form-data">
           <div class="mb-3">
             <label class="form-label" for="product-name">商品名稱</label>
             <input class="form-control" id="product-name" type="text" name="name" required>
@@ -21,6 +21,16 @@
           <div class="mb-3">
             <label class="form-label" for="product-price">商品價格（NT$）</label>
             <input class="form-control" id="product-price" type="number" name="price" min="1" step="1" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="product-description">商品描述</label>
+            <textarea class="form-control" id="product-description" name="description" rows="3" maxlength="500" placeholder="介紹商品內容、口味或特色"></textarea>
+            <div class="form-text">選填，最多 500 字。</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="product-image">商品圖片</label>
+            <input class="form-control" id="product-image" type="file" name="image" accept="image/*">
+            <div class="form-text">選填，請選擇圖片檔案。</div>
           </div>
           <button class="btn btn-primary w-100" type="submit">新增商品</button>
         </form>

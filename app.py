@@ -177,7 +177,32 @@ def merchant_create_product():
 @app.get("/merchant/orders")
 @merchant_required
 def merchant_orders():
-    return render_template("merchant/orders.html", orders=[])
+    # Orders will be supplied by the order service when the database integration is complete.
+    orders = []
+    completed_order_ids = session.get("completed_order_ids", [])
+    for order in orders:
+        order["completed"] = str(order["order_id"]) in completed_order_ids
+
+    completed_orders = [order for order in orders if order["completed"]]
+    show_completed = request.args.get("show_completed") == "1"
+    visible_orders = orders if show_completed else [order for order in orders if not order["completed"]]
+    return render_template(
+        "merchant/orders.html",
+        orders=visible_orders,
+        show_completed=show_completed,
+        completed_count=len(completed_orders),
+        completed_total=sum(
+            order["total"] for order in completed_orders if order["payment_status"] == "paid"
+        ),
+    )
+
+
+@app.post("/merchant/orders/<int:order_id>/complete")
+@merchant_required
+def merchant_complete_order(order_id):
+    # Completion must be persisted and order ownership checked by the order service.
+    flash("訂單完成狀態尚未串接資料庫，請先完成後端訂單功能。", "warning")
+    return redirect(url_for("merchant_orders", show_completed=request.form.get("show_completed", "0")))
 
 
 if __name__ == "__main__":

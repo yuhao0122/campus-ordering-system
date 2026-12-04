@@ -136,6 +136,13 @@ CREATE TABLE IF NOT EXISTS products (
 - `image_url` 可為 NULL，前端會顯示佔位區塊。
 - `is_available = 0` 時前端顯示「已下架」且不可加入購物車。
 
+商家新增商品表單另送出選填欄位 `description` 與選填檔案欄位 `image`，表單使用 `multipart/form-data`。後端需：
+
+- 將描述 trim 後存入 `products.description`，限制最多 500 字。
+- 驗證圖片實際格式為 JPEG、PNG 或 WebP，限制 5 MB；不可只依賴瀏覽器的 `accept` 屬性或副檔名判斷。
+- 以伺服器產生的安全檔名存放圖片，拒絕路徑穿越與非圖片內容；回傳可供靜態資源讀取的 URL，存入 `products.image_url`。
+- 未上傳圖片時，`image_url` 保持 NULL；上傳失敗時不得建立不完整商品資料，並顯示可理解的 Flash 錯誤。
+
 ### 4.3 新增 `carts`
 
 ```sql
@@ -184,6 +191,7 @@ CREATE TABLE IF NOT EXISTS orders (
     total_amount INTEGER NOT NULL CHECK (typeof(total_amount) = 'integer' AND total_amount > 0),
     payment_status TEXT NOT NULL DEFAULT 'unpaid'
         CHECK (payment_status IN ('unpaid', 'paid', 'failed')),
+    is_completed INTEGER NOT NULL DEFAULT 0 CHECK (is_completed IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE RESTRICT,
     FOREIGN KEY (checkout_batch_id) REFERENCES checkout_batches(id) ON DELETE SET NULL
@@ -192,6 +200,8 @@ CREATE TABLE IF NOT EXISTS orders (
 
 - 契約中的 `total` 對應資料庫 `total_amount`，在組 context 時改名為 `total`。
 - `payment_status` 目前有 `failed`。前端只會顯示「已付款／未付款」，若保留 `failed` 請告知前端補樣式；若不需要可移除，只留 `unpaid`、`paid`。
+- `is_completed` 對應 UI／後端契約的 `Order.completed`，預設 0；context 組裝時轉成布林值 `completed`。
+- 若既有資料庫已存在，需 migration 新增 `is_completed INTEGER NOT NULL DEFAULT 0 CHECK (is_completed IN (0, 1))`，不能只更新 schema。
 
 ### 4.7 擴充 `order_items`
 
@@ -246,8 +256,9 @@ CREATE TABLE IF NOT EXISTS order_items (
 | 建立訂單 | POST | `/orders/create` | `idempotency_key` | 建立多張訂單後 redirect `/checkout` + Flash |
 | 模擬付款 | POST | `/payment/mock` | `order_id` | 更新單張訂單後 redirect `/checkout` + Flash |
 | 商家商品管理 | GET | `/merchant/products` | 無（商家由 session 決定） | `products` |
-| 新增商品 | POST | `/merchant/products` | `name`、`price` | redirect `/merchant/products` + Flash |
-| 商家訂單 | GET | `/merchant/orders` | 無（商家由 session 決定） | `orders` |
+| 新增商品 | POST | `/merchant/products` | `name`、`price`、`description`（選填）、`image`（選填檔案；multipart/form-data） | 驗證並儲存商品與圖片，redirect `/merchant/products` + Flash |
+| 商家訂單 | GET | `/merchant/orders` | `show_completed=1`（選填；商家由 session 決定） | 預設只回傳未完成訂單；設為 1 時回傳該商家全部訂單，並傳入 `show_completed`、`completed_count`、`completed_total` |
+| 訂單完成狀態 | POST | `/merchant/orders/<order_id>/complete` | `completed`（1/0）、`show_completed`（保留篩選） | 驗證訂單屬於目前商家後更新 `orders.is_completed`，redirect 回訂單列表 |
 
 ### 6.2 `url_for()` endpoint 名稱（必須一致）
 
@@ -266,6 +277,7 @@ FrontUI 模板已寫死下列 endpoint 名稱；後端路由函式名稱或 `add
 | `merchant_products` | `GET /merchant/products` |
 | `merchant_create_product` | `POST /merchant/products` |
 | `merchant_orders` | `GET /merchant/orders` |
+| `merchant_complete_order` | `POST /merchant/orders/<order_id>/complete` |
 
 靜態檔則使用 `url_for('static', filename='css/style.css')` 與 `url_for('static', filename='js/cart.js')`。
 
@@ -467,6 +479,12 @@ orders = [
 - [ ] 商品已下架時結帳失敗，Rollback 後購物車不變、沒有部分訂單。
 - [ ] `POST /payment/mock` 只能付款自己的訂單，不能重複付款。
 - [ ] 商家 A 看不到商家 B 的商品與訂單。
+- [ ] 新增商品表單的描述可選填並存入 `products.description`；超過 500 字需回報驗證錯誤。
+- [ ] 新增商品表單可上傳 JPEG／PNG／WebP 圖片，成功後 `image_url` 可由菜單圖片讀取；拒絕超過 5 MB 或非圖片檔案。
+- [ ] 商家可將自己的訂單標記完成或取消完成，狀態寫入 `orders.is_completed` 且重新載入後仍保留。
+- [ ] 訂單完成狀態 POST 若指定其他商家的訂單，必須拒絕且不得更新資料。
+- [ ] `/merchant/orders` 預設隱藏已完成訂單；`?show_completed=1` 顯示該商家全部訂單。
+- [ ] 完成訂單彙總金額只加總已完成且已付款的訂單，且金額由後端資料計算。
 - [ ] Flash 類別與訊息正確（成功／失敗／空資料）。
 
 ### 測試方式

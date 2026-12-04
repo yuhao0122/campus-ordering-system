@@ -29,8 +29,9 @@
 | 建立訂單 | POST | `/orders/create` | `idempotency_key` | 依商家建立多張訂單，重新導向結果頁或 `/checkout`，Flash 成功訊息；回傳 `orders[]` | 空購物車、商品已下架、交易失敗；重複 key 回傳既有訂單 |
 | 模擬付款 | POST | `/payment/mock` | `order_id` | 更新單張訂單，重新導向結果頁 | 訂單不存在、非目前學生擁有、已付款、付款失敗 |
 | 商家商品管理 | GET | `/merchant/products` | 無（商家由 session 決定） | 200 `merchant.html`（`products`） | 未選擇商家、後端錯誤 |
-| 新增商品 | POST | `/merchant/products` | `name`、`price` | 重新導向 `/merchant/products`，Flash 成功訊息 | 名稱空白、價格非正數、未選擇商家 |
-| 商家訂單列表 | GET | `/merchant/orders` | 無（商家由 session 決定） | 200 `orders.html`（`orders`，僅目前商家） | 未選擇商家、後端錯誤 |
+| 新增商品 | POST | `/merchant/products` | `name`、`price`、`description`（選填）、`image`（選填檔案；`multipart/form-data`） | 驗證並儲存商品資料與圖片，重新導向 `/merchant/products`，Flash 成功訊息 | 名稱空白、價格非正數、描述過長、圖片格式／大小不符、未選擇商家 |
+| 商家訂單列表 | GET | `/merchant/orders` | `show_completed=1`（選填；商家由 session 決定） | 200 `orders.html`；預設只顯示未完成訂單，切換後顯示全部訂單，提供已完成且已付款金額合計 | 未選擇商家、後端錯誤 |
+| 標記訂單完成 | POST | `/merchant/orders/<order_id>/complete` | `completed`（`1` 或 `0`）、`show_completed`（篩選狀態） | 僅更新目前商家所屬訂單的完成狀態，redirect 回 `/merchant/orders` 並保留篩選 | 訂單不存在、非目前商家所屬、無效狀態 |
 
 重要限制：
 
@@ -38,6 +39,9 @@
 - `/orders/create` 不接受前端指定商家或金額；後端依購物車商品的 `merchant_id` 分組。
 - `/merchant/products`、`/merchant/orders` 的商家範圍由 session 決定，不接受 query string 或表單傳入的 `merchant_id`。
 - `products.id` 為全域唯一主鍵，因此購物車操作只需要 `product_id`。
+- 商品描述欄位 `description` 選填，最多 500 字；後端需 trim 並驗證長度。
+- 圖片上傳欄位名稱為 `image`。瀏覽器的 `accept="image/*"` 僅為提示，後端仍須驗證檔案內容與大小；只允許 JPEG、PNG、WebP，限制 5 MB，使用伺服器產生的安全檔名儲存，並將可讀取的圖片 URL 寫入 `products.image_url`。
+- `completed` 狀態只能由完成狀態路由更新；後端需依 session 商家驗證訂單歸屬，不接受表單傳入商家 ID。
 
 ## 3. 模板變數
 
@@ -51,7 +55,10 @@
 | `checkout.html` | `idempotency_key` | str | 本次結帳冪等鍵，需放在送出表單的 hidden 欄位 |
 | `checkout.html` | `orders` | list[Order] \| None | 選用；已建立訂單時顯示多張訂單與付款按鈕 |
 | `merchant.html` | `products` | list[Product] | 目前商家的商品列表（含未上架） |
-| `orders.html` | `orders` | list[Order] | 目前商家的訂單列表 |
+| `orders.html` | `orders` | list[Order] | 依篩選條件顯示的目前商家訂單 |
+| `orders.html` | `show_completed` | bool | 是否顯示已完成訂單 |
+| `orders.html` | `completed_count` | int | 目前商家已完成訂單筆數 |
+| `orders.html` | `completed_total` | int | 已完成且已付款訂單總額，供商家結算查閱 |
 
 ## 4. 資料欄位
 
@@ -72,6 +79,7 @@
 | `merchant_id` | int | 商品所屬商家 |
 | `merchant_name` | str \| None | 商家名稱（由 merchants JOIN 取得，方便顯示） |
 | `name` | str | 商品名稱；不同商家可能有相同名稱 |
+| `description` | str \| None | 商品描述；最多 500 字 |
 | `price` | int | 單價（整數新台幣） |
 | `image_url` | str \| None | 圖片網址，無圖時使用佔位區塊 |
 | `is_available` | bool | 是否上架 |
@@ -98,6 +106,7 @@
 | `items` | list[OrderItem] | 此商家訂單的明細 |
 | `total` | int | 此商家訂單總額（後端計算） |
 | `payment_status` | str | `unpaid` 或 `paid` |
+| `completed` | bool | 商家是否已完成此訂單；預設為 false |
 
 ### OrderItem
 
@@ -152,6 +161,9 @@
 - 建立多張訂單必須使用資料庫 Transaction，失敗時全部回滾。
 - 訂單建立與付款分開處理；付款狀態只由後端付款路由更新。
 - `GET /merchant/orders` 只能回傳目前 session 商家的訂單。
+- 商家可將自己的訂單標記為完成或取消完成；預設隱藏已完成訂單，並可切換顯示已完成訂單供結算查閱。結算金額僅統計已完成且已付款的訂單。
+- 訂單完成狀態必須持久化於資料庫；`GET /merchant/orders?show_completed=1` 仍只能查詢目前 session 商家的訂單。
+- 結算彙總由後端加總 `completed = true` 且 `payment_status = 'paid'` 的訂單金額，不接受前端提交金額。
 - Flash message 類別沿用 Bootstrap：`success`、`danger`、`warning`、`info`。
 - 錯誤訊息以使用者可理解的中文顯示，不輸出後端堆疊。
 - 若啟用 CSRF，所有 POST 表單需帶入對應 token；UI 會依後端設定調整。

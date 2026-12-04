@@ -5,8 +5,21 @@
 {% block content %}
 <div class="mb-3">
   <h1 class="h3 mb-1">商家訂單</h1>
-  <p class="text-secondary mb-0">查看學生訂單與付款狀態。</p>
+  <p class="text-secondary mb-0">查看訂單、付款狀態，並標記已完成的訂單。</p>
 </div>
+
+<form method="get" action="{{ url_for('merchant_orders') }}" class="card card-body mb-3">
+  <div class="form-check">
+    <input class="form-check-input" type="checkbox" id="show-completed" name="show_completed" value="1" {% if show_completed %}checked{% endif %} onchange="this.form.submit()">
+    <label class="form-check-label" for="show-completed">顯示已完成訂單</label>
+  </div>
+</form>
+
+{% if completed_total is defined and completed_count %}
+  <div class="alert alert-info" role="status">
+    已完成 {{ completed_count }} 筆訂單，其中已付款訂單金額合計 NT${{ completed_total }}。
+  </div>
+{% endif %}
 
 {% if orders %}
   <div class="table-responsive">
@@ -17,6 +30,7 @@
           <th scope="col">商品及數量</th>
           <th scope="col">訂單總金額</th>
           <th scope="col">付款狀態</th>
+          <th scope="col">完成狀態</th>
           <th scope="col">建立時間</th>
         </tr>
       </thead>
@@ -35,6 +49,23 @@
                 <span class="badge text-bg-success">已付款</span>
               {% else %}
                 <span class="badge text-bg-warning">未付款</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if order.completed %}
+                <span class="badge text-bg-primary">已完成</span>
+                <form method="post" action="{{ url_for('merchant_complete_order', order_id=order.order_id) }}" class="mt-2">
+                  <input type="hidden" name="completed" value="0">
+                  <input type="hidden" name="show_completed" value="{{ 1 if show_completed else 0 }}">
+                  <button class="btn btn-sm btn-outline-secondary" type="submit">取消完成</button>
+                </form>
+              {% else %}
+                <span class="badge text-bg-warning">處理中</span>
+                <form method="post" action="{{ url_for('merchant_complete_order', order_id=order.order_id) }}" class="mt-2">
+                  <input type="hidden" name="completed" value="1">
+                  <input type="hidden" name="show_completed" value="{{ 1 if show_completed else 0 }}">
+                  <button class="btn btn-sm btn-success" type="submit">標記完成</button>
+                </form>
               {% endif %}
             </td>
             <td>{{ order.created_at }}</td>
