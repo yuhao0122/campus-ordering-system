@@ -21,7 +21,8 @@ def client(app):
     return app.test_client()
 
 
-def login_token(client, token="student-a", merchant_id=1):
+def login_token(client, token="student-a", merchant_id=1, role="student"):
+    assert client.post("/login", data={"role": role}).status_code == 302
     with client.session_transaction() as session:
         session["cart_token"] = token
         session["merchant_id"] = merchant_id
@@ -54,6 +55,7 @@ def test_seed_idempotent_and_menu_renders_data(app, client):
         seed_data(); seed_data()
         assert get_db().execute("SELECT COUNT(*) FROM merchants").fetchone()[0] == 2
         assert get_db().execute("SELECT COUNT(*) FROM products").fetchone()[0] == 4
+    login_token(client)
     page = client.get("/menu").get_data(as_text=True)
     assert "雞腿便當" in page and "NT$85" in page and "紅茶" in page
 
@@ -142,7 +144,7 @@ def test_payment_is_owner_only_and_not_repeatable(app, client):
 
 
 def test_merchant_data_is_isolated(app, client):
-    login_token(client, merchant_id=1)
+    login_token(client, role="merchant")
     products_a = client.get("/merchant/products").get_data(as_text=True)
     assert "雞腿便當" in products_a and "紅茶" not in products_a
     with client.session_transaction() as session: session["merchant_id"] = 2
@@ -157,6 +159,7 @@ def test_merchant_orders_renders_all_merchants(app, client):
     key = checkout_key(client)
     client.post("/orders/create", data={"idempotency_key": key})
 
+    login_token(client, role="merchant")
     response = client.get("/merchant/orders")
     page = response.get_data(as_text=True)
     assert response.status_code == 200
@@ -168,6 +171,43 @@ def test_merchant_orders_renders_all_merchants(app, client):
     assert "飲料店" in page
     assert "未付款" in page
     assert "查看所有商家的學生訂單" in page
+
+
+def test_demo_roles_share_the_order_and_payment_workflow(app):
+    student = app.test_client()
+    merchant = app.test_client()
+    assert student.get("/menu").headers["Location"] == "/login"
+    assert student.get("/login").status_code == 200
+    assert student.post("/login", data={"role": "student"}).headers["Location"] == "/menu"
+    assert merchant.post("/login", data={"role": "merchant"}).headers["Location"] == "/merchant/products"
+    assert student.get("/merchant/orders").status_code == 403
+    assert merchant.post("/cart/add").status_code == 403
+
+    product_name = "整合驗收餐點"
+    product_page = merchant.post(
+        "/merchant/products", data={"name": product_name, "price": 42}, follow_redirects=True
+    )
+    assert product_name in product_page.get_data(as_text=True)
+    assert product_name in student.get("/menu").get_data(as_text=True)
+    with app.app_context():
+        product_id = get_db().execute("SELECT id FROM products WHERE name = ?", (product_name,)).fetchone()["id"]
+
+    assert add(student, product_id).status_code == 200
+    assert product_name in student.get("/cart").get_data(as_text=True)
+    key = checkout_key(student)
+    order = student.post("/orders/create", data={"idempotency_key": key}, follow_redirects=True)
+    assert "訂單已建立" in order.get_data(as_text=True)
+    with app.app_context():
+        order_id = get_db().execute("SELECT id FROM orders").fetchone()["id"]
+
+    payment = student.post("/payment/mock", data={"order_id": order_id}, follow_redirects=True)
+    assert "模擬付款成功" in payment.get_data(as_text=True)
+    order_page = merchant.get("/merchant/orders").get_data(as_text=True)
+    assert product_name in order_page
+    assert "已付款" in order_page
+
+    assert student.post("/logout").headers["Location"] == "/login"
+    assert student.get("/checkout").headers["Location"] == "/login"
 
 
 def test_legacy_database_migration_preserves_products(tmp_path):
