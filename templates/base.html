@@ -29,6 +29,16 @@
       {% endif %}
     {% endwith %}
 
+    {% if g.user %}
+      <aside id="order-notice" class="alert alert-success sticky-top shadow-sm" role="status" hidden
+             data-user="{{ g.user.id }}" data-role="{{ g.user.role }}"
+             data-url="{{ url_for('order_updates') }}">
+        <span></span>
+        <a class="alert-link ms-2" href="{{ url_for('merchant_orders' if g.user.role == 'merchant' else 'student_orders') }}">查看訂單</a>
+      </aside>
+      <small id="sync-error" class="text-danger" role="status"></small>
+      <script defer src="{{ url_for('static', filename='js/order-updates.js') }}"></script>
+    {% endif %}
     {% block content %}{% endblock %}
   </main>
 

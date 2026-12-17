@@ -14,6 +14,7 @@
       <div class="card-header">新增商品</div>
       <div class="card-body">
         <form method="post" action="{{ url_for('merchant_create_product') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <div class="mb-3">
             <label class="form-label" for="product-name">商品名稱</label>
             <input class="form-control" id="product-name" type="text" name="name" required>
@@ -58,6 +59,7 @@
                     <details class="mb-2">
                       <summary class="btn btn-sm btn-outline-primary">編輯</summary>
                       <form class="mt-2" method="post" action="{{ url_for('merchant_edit_product', product_id=product.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <label class="form-label" for="edit-name-{{ product.id }}">商品名稱</label>
                         <input class="form-control form-control-sm mb-2" id="edit-name-{{ product.id }}" name="name" value="{{ product.name }}" required>
                         <label class="form-label" for="edit-price-{{ product.id }}">價格（NT$）</label>
@@ -66,6 +68,7 @@
                       </form>
                     </details>
                     <form method="post" action="{{ url_for('merchant_product_availability', product_id=product.id) }}">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                       <input type="hidden" name="is_available" value="{{ '0' if product.is_available else '1' }}">
                       <button class="btn btn-sm {{ 'btn-outline-danger' if product.is_available else 'btn-outline-success' }} text-nowrap" type="submit">
                         {{ '售完下架' if product.is_available else '重新上架' }}

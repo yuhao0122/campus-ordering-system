@@ -36,6 +36,7 @@
 
             {% if product.is_available %}
               <form class="mt-auto" method="post" action="{{ url_for('add_to_cart') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="product_id" value="{{ product.id }}">
                 <label class="form-label small" for="quantity-{{ product.id }}">數量</label>
                 <div class="input-group">

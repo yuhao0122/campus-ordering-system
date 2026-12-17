@@ -5,9 +5,10 @@
 {% block content %}
 <div class="mb-3">
   <h1 class="h3 mb-1">商家訂單</h1>
-  <p class="text-secondary mb-0">查看所有商家的學生訂單，付款完成後即可接單備餐。</p>
+  <p class="text-secondary mb-0">查看本店的學生訂單，付款完成後即可接單備餐。</p>
 </div>
 
+<section id="live-orders">
 {% if orders %}
   {% set actions = {
     'preparing': '接單並備餐',
@@ -31,7 +32,7 @@
       <tbody>
         {% for order in orders %}
           <tr>
-            <td>{{ order.order_id }}</td>
+            <td data-order="{{ order.order_id }}">{{ order.order_id }}</td>
             <td class="text-nowrap">{{ order.merchant_name }}</td>
             <td>
               {% for item in order['items'] %}
@@ -57,6 +58,7 @@
                 <span class="small text-secondary">等待付款</span>
               {% elif order.next_preparation_status %}
                 <form method="post" action="{{ url_for('merchant_update_preparation', order_id=order.order_id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <input type="hidden" name="target_status" value="{{ order.next_preparation_status }}">
                   <button class="btn btn-sm btn-primary" type="submit">
                     {{ actions[order.next_preparation_status] }}
@@ -79,4 +81,5 @@
     </div>
   </div>
 {% endif %}
+</section>
 {% endblock %}
