@@ -5,27 +5,34 @@
 {% block content %}
 <div class="mb-3">
   <h1 class="h3 mb-1">商家訂單</h1>
-  <p class="text-secondary mb-0">查看所有商家的學生訂單與付款狀態。</p>
+  <p class="text-secondary mb-0">查看所有商家的學生訂單，付款完成後即可接單備餐。</p>
 </div>
 
 {% if orders %}
+  {% set actions = {
+    'preparing': '接單並備餐',
+    'ready': '標記可取餐',
+    'picked_up': '確認已取餐'
+  } %}
   <div class="table-responsive">
-    <table class="table align-middle bg-white">
-      <thead>
+    <table class="table table-sm align-middle bg-white">
+      <thead class="text-nowrap">
         <tr>
           <th scope="col">訂單編號</th>
           <th scope="col">商家</th>
-          <th scope="col">商品及數量</th>
+          <th scope="col" style="min-width: 7rem">商品及數量</th>
           <th scope="col">訂單總金額</th>
           <th scope="col">付款狀態</th>
+          <th scope="col">備餐狀態</th>
           <th scope="col">建立時間</th>
+          <th scope="col">操作</th>
         </tr>
       </thead>
       <tbody>
         {% for order in orders %}
           <tr>
             <td>{{ order.order_id }}</td>
-            <td>{{ order.merchant_name }}</td>
+            <td class="text-nowrap">{{ order.merchant_name }}</td>
             <td>
               {% for item in order['items'] %}
                 <div>{{ item.name }} × {{ item.quantity }}</div>
@@ -39,7 +46,26 @@
                 <span class="badge text-bg-warning">未付款</span>
               {% endif %}
             </td>
+            <td>
+              <span class="badge {{ 'text-bg-success' if order.preparation_status == 'ready' else 'text-bg-secondary' }}">
+                {{ order.preparation_label }}
+              </span>
+            </td>
             <td>{{ order.created_at }}</td>
+            <td class="text-nowrap">
+              {% if order.payment_status != 'paid' %}
+                <span class="small text-secondary">等待付款</span>
+              {% elif order.next_preparation_status %}
+                <form method="post" action="{{ url_for('merchant_update_preparation', order_id=order.order_id) }}">
+                  <input type="hidden" name="target_status" value="{{ order.next_preparation_status }}">
+                  <button class="btn btn-sm btn-primary" type="submit">
+                    {{ actions[order.next_preparation_status] }}
+                  </button>
+                </form>
+              {% else %}
+                <span class="small text-secondary">已完成</span>
+              {% endif %}
+            </td>
           </tr>
         {% endfor %}
       </tbody>
