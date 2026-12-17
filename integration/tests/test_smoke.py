@@ -356,3 +356,68 @@ def test_migrate_db_preserves_orders_and_progress_on_rerun(app, client, merchant
     result = runner.invoke(args=["migrate-db"])
     assert result.exit_code == 0 and "已是最新版" in result.output
     assert order_states(app) == [("paid", "preparing"), ("unpaid", "pending")]
+
+
+def test_product_edits_and_disabling_preserve_order_history(app, client, merchant):
+    login_token(client)
+    first, = place_orders(app, client, 1)
+    add(client, 1, 2)
+    assert "商品資訊已更新" in merchant.post(
+        "/merchant/products/1/edit", data={"name": "新雞腿便當", "price": 105}, follow_redirects=True
+    ).get_data(as_text=True)
+    menu = client.get("/menu").get_data(as_text=True)
+    assert "新雞腿便當" in menu and "NT$105" in menu
+    assert "商品已下架" in merchant.post(
+        "/merchant/products/1/availability", data={"is_available": "0"}, follow_redirects=True
+    ).get_data(as_text=True)
+    assert "新雞腿便當" not in client.get("/menu").get_data(as_text=True)
+    assert "已下架" in add(client, 1).get_data(as_text=True)
+    key = checkout_key(client)
+    assert "已下架" in client.post(
+        "/orders/create", data={"idempotency_key": key}, follow_redirects=True
+    ).get_data(as_text=True)
+    history = client.get("/orders").get_data(as_text=True)
+    assert "雞腿便當" in history and "NT$85" in history and "新雞腿便當" not in history
+    with app.app_context():
+        db = get_db()
+        assert tuple(db.execute("SELECT product_name,unit_price,quantity FROM order_items WHERE order_id=?", (first,)).fetchone()) == ("雞腿便當", 85, 1)
+        assert db.execute("SELECT total_amount FROM orders WHERE id=?", (first,)).fetchone()[0] == 85
+    merchant.post("/merchant/products/1/availability", data={"is_available": "1"})
+    assert "新雞腿便當" in client.get("/menu").get_data(as_text=True)
+    key = checkout_key(client)
+    client.post("/orders/create", data={"idempotency_key": key})
+    history = client.get("/orders").get_data(as_text=True)
+    assert "雞腿便當" in history and "新雞腿便當" in history and "NT$210" in history
+
+
+@pytest.mark.parametrize("data", [
+    {"name": " ", "price": "10"}, {"name": "有效", "price": "0"},
+    {"name": "有效", "price": "1.5"}, {"name": "有效", "price": "9223372036854775808"},
+])
+def test_product_edit_validation_and_ownership(app, merchant, data):
+    merchant.post("/merchant/products/1/edit", data=data)
+    merchant.post("/merchant/products/3/edit", data={"name": "越權", "price": 99})
+    merchant.post("/merchant/products/3/availability", data={"is_available": "0"})
+    merchant.post("/merchant/products/1/availability", data={"is_available": "invalid"})
+    with app.app_context():
+        db = get_db()
+        assert tuple(db.execute("SELECT name,price,is_available FROM products WHERE id=1").fetchone()) == ("雞腿便當", 85, 1)
+        assert tuple(db.execute("SELECT name,price,is_available FROM products WHERE id=3").fetchone()) == ("紅茶", 25, 1)
+
+
+def test_student_orders_all_batches_private_and_payment_returns_to_history(app, client, merchant):
+    login_token(client)
+    assert "目前沒有訂單" in client.get("/orders").get_data(as_text=True)
+    first, = place_orders(app, client, 1)
+    second, third = place_orders(app, client, 2, 3)
+    response = client.post("/payment/mock", data={"order_id": first, "return_to": "orders"}, follow_redirects=True)
+    assert response.request.path == "/orders"
+    merchant.post(f"/merchant/orders/{first}/preparation", data={"target_status": "preparing"})
+    page = client.get("/orders").get_data(as_text=True)
+    assert all(f"訂單 #{order_id}" in page for order_id in (first, second, third))
+    assert all(value in page for value in ("已付款", "未付款", "備餐中", "待接單", "NT$85", "紅茶"))
+    other = app.test_client()
+    login_token(other, "student-b")
+    assert "目前沒有訂單" in other.get("/orders").get_data(as_text=True)
+    assert merchant.get("/orders").status_code == 403
+    assert app.test_client().get("/orders").headers["Location"] == "/login"

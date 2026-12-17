@@ -113,7 +113,8 @@ def list_merchants():
 def list_products():
     rows = get_db().execute(
         "SELECT p.id, p.merchant_id, m.name merchant_name, p.name, p.description, p.price, "
-        "p.image_url, p.is_available FROM products p JOIN merchants m ON m.id=p.merchant_id ORDER BY p.id"
+        "p.image_url, p.is_available FROM products p JOIN merchants m ON m.id=p.merchant_id "
+        "WHERE p.is_available=1 ORDER BY p.id"
     )
     return [_product_dict(row) for row in rows]
 
@@ -130,6 +131,24 @@ def create_product(merchant_id, name, price):
         "INSERT INTO products(merchant_id, name, price) VALUES (?, ?, ?)", (merchant_id, name, price)
     )
     return cursor.lastrowid
+
+
+def update_product(merchant_id, product_id, name, price):
+    cursor = get_db().execute(
+        "UPDATE products SET name=?, price=? WHERE id=? AND merchant_id=?",
+        (name, price, product_id, merchant_id),
+    )
+    if cursor.rowcount != 1:
+        raise DomainError("找不到此商家的商品。")
+
+
+def set_product_availability(merchant_id, product_id, available):
+    cursor = get_db().execute(
+        "UPDATE products SET is_available=? WHERE id=? AND merchant_id=?",
+        (int(available), product_id, merchant_id),
+    )
+    if cursor.rowcount != 1:
+        raise DomainError("找不到此商家的商品。")
 
 
 def _product_dict(row):
@@ -251,6 +270,10 @@ def get_orders_by_batch(session_token, batch_id):
 def get_recent_orders(session_token):
     row = get_db().execute("SELECT id FROM checkout_batches WHERE session_token=? ORDER BY id DESC LIMIT 1", (session_token,)).fetchone()
     return get_orders_by_batch(session_token, row["id"]) if row else []
+
+
+def list_orders_by_student(session_token):
+    return _load_orders("o.session_token=?", (session_token,))
 
 
 def list_orders_by_merchant(merchant_id):
