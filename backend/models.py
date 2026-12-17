@@ -7,6 +7,18 @@ from flask import current_app, g
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATABASE = REPO_ROOT / "instance" / "campus_ordering.db"
 
+PREPARATION_LABELS = {
+    "pending": "待接單",
+    "preparing": "備餐中",
+    "ready": "可取餐",
+    "picked_up": "已取餐",
+}
+NEXT_PREPARATION_STATUS = {
+    "pending": "preparing",
+    "preparing": "ready",
+    "ready": "picked_up",
+}
+
 
 class DomainError(Exception):
     """An expected validation or ownership failure safe to show to users."""
@@ -29,19 +41,27 @@ def close_db(error=None):
 
 
 def init_db():
+    """Create missing tables and report whether existing orders were upgraded."""
     db = get_db()
     existing = {row[1] for row in db.execute("PRAGMA table_info(products)")}
     if existing and "merchant_id" not in existing:
         raise RuntimeError("偵測到舊版資料庫；請先執行 flask --app app migrate-db。")
     db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+    order_columns = {row[1] for row in db.execute("PRAGMA table_info(orders)")}
+    if "preparation_status" in order_columns:
+        return False
+    db.execute(
+        "ALTER TABLE orders ADD COLUMN preparation_status TEXT NOT NULL DEFAULT 'pending' "
+        "CHECK (preparation_status IN ('pending', 'preparing', 'ready', 'picked_up'))"
+    )
+    return True
 
 
 def migrate_legacy_db():
     db = get_db()
     columns = {row[1] for row in db.execute("PRAGMA table_info(products)")}
     if not columns or "merchant_id" in columns:
-        init_db()
-        return False
+        return init_db()
     db.execute("PRAGMA foreign_keys = OFF")
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -244,17 +264,42 @@ def list_orders():
 def _load_orders(where, params):
     db = get_db()
     rows = list(db.execute(
-        "SELECT o.id order_id,o.merchant_id,m.name merchant_name,o.created_at,o.total_amount total,o.payment_status "
+        "SELECT o.id order_id,o.merchant_id,m.name merchant_name,o.created_at,o.total_amount total,"
+        "o.payment_status,o.preparation_status "
         "FROM orders o JOIN merchants m ON m.id=o.merchant_id WHERE " + where + " ORDER BY o.id DESC", params
     ))
     result = []
     for row in rows:
         order = dict(row)
+        order["preparation_label"] = PREPARATION_LABELS[row["preparation_status"]]
+        order["next_preparation_status"] = NEXT_PREPARATION_STATUS.get(row["preparation_status"])
         order["items"] = [{**dict(item), "subtotal": item["unit_price"] * item["quantity"]} for item in db.execute(
             "SELECT product_id,product_name name,unit_price,quantity FROM order_items WHERE order_id=? ORDER BY id", (row["order_id"],)
         )]
         result.append(order)
     return result
+
+
+def advance_preparation(order_id, target_status):
+    db = get_db()
+    order = db.execute(
+        "SELECT payment_status, preparation_status FROM orders WHERE id=?", (order_id,)
+    ).fetchone()
+    if order is None:
+        raise DomainError("找不到指定訂單。")
+    if order["payment_status"] != "paid":
+        raise DomainError("訂單尚未完成付款，無法更新備餐狀態。")
+    current = order["preparation_status"]
+    if not target_status or NEXT_PREPARATION_STATUS.get(current) != target_status:
+        raise DomainError("備餐狀態已變更或操作無效，請確認最新進度。")
+
+    # Another submission may have advanced this order since the SELECT.
+    cursor = db.execute(
+        "UPDATE orders SET preparation_status=? WHERE id=? AND payment_status='paid' AND preparation_status=?",
+        (target_status, order_id, current),
+    )
+    if cursor.rowcount != 1:
+        raise DomainError("訂單狀態已變更，請確認最新進度。")
 
 
 def pay_order(session_token, order_id):

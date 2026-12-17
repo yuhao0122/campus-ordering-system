@@ -58,7 +58,10 @@
 
 {% if order_list %}
   <div class="card">
-    <div class="card-header">模擬付款狀態</div>
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+      模擬付款與備餐狀態
+      <small class="text-secondary">重新整理頁面即可查看最新進度</small>
+    </div>
     <div class="card-body">
       {% for current_order in order_list %}
         <div class="border rounded p-3 {{ 'mb-3' if not loop.last }}">
@@ -72,11 +75,16 @@
                 <div class="small text-secondary">建立時間：{{ current_order.created_at }}</div>
               {% endif %}
             </div>
-            {% if current_order.payment_status == 'paid' %}
-              <span class="badge text-bg-success">已付款</span>
-            {% else %}
-              <span class="badge text-bg-warning">未付款</span>
-            {% endif %}
+            <div class="d-flex flex-wrap gap-2">
+              {% if current_order.payment_status == 'paid' %}
+                <span class="badge text-bg-success">已付款</span>
+              {% else %}
+                <span class="badge text-bg-warning">未付款</span>
+              {% endif %}
+              <span class="badge {{ 'text-bg-success' if current_order.preparation_status == 'ready' else 'text-bg-secondary' }}">
+                {{ current_order.preparation_label }}
+              </span>
+            </div>
           </div>
 
           {% if current_order['items'] %}

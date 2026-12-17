@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS orders (
     checkout_batch_id INTEGER,
     total_amount INTEGER NOT NULL CHECK (typeof(total_amount) = 'integer' AND total_amount > 0),
     payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'paid', 'failed')),
+    preparation_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (preparation_status IN ('pending', 'preparing', 'ready', 'picked_up')),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE RESTRICT,
     FOREIGN KEY (checkout_batch_id) REFERENCES checkout_batches(id) ON DELETE SET NULL

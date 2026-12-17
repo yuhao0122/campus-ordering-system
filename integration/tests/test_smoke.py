@@ -225,3 +225,134 @@ def test_legacy_database_migration_preserves_products(tmp_path):
 def models_migrate():
     from backend.models import migrate_legacy_db
     return migrate_legacy_db()
+
+
+@pytest.fixture
+def merchant(app):
+    client = app.test_client()
+    login_token(client, role="merchant")
+    return client
+
+
+def place_orders(app, student, *product_ids):
+    for product_id in product_ids:
+        add(student, product_id)
+    key = checkout_key(student)
+    student.post("/orders/create", data={"idempotency_key": key})
+    with app.app_context():
+        rows = get_db().execute(
+            "SELECT o.id FROM orders o JOIN checkout_batches b ON b.id=o.checkout_batch_id "
+            "WHERE b.idempotency_key=? ORDER BY o.merchant_id", (key,)
+        )
+        return [row["id"] for row in rows]
+
+
+def order_states(app):
+    with app.app_context():
+        return [tuple(row) for row in get_db().execute(
+            "SELECT payment_status, preparation_status FROM orders ORDER BY id"
+        )]
+
+
+def test_preparation_requires_payment_and_existing_order(app, client, merchant):
+    login_token(client)
+    order_id, = place_orders(app, client, 1)
+    page = merchant.get("/merchant/orders").get_data(as_text=True)
+    assert "未付款" in page and "待接單" in page and "接單並備餐" not in page
+    for target_id, message in [(order_id, "尚未完成付款"), (order_id + 1, "找不到指定訂單")]:
+        response = merchant.post(
+            f"/merchant/orders/{target_id}/preparation", data={"target_status": "preparing"}, follow_redirects=True
+        )
+        assert message in response.get_data(as_text=True)
+    assert order_states(app) == [("unpaid", "pending")]
+
+
+def test_only_merchant_can_update_preparation(app, client):
+    login_token(client)
+    order_id, = place_orders(app, client, 1)
+    client.post("/payment/mock", data={"order_id": order_id})
+    url = f"/merchant/orders/{order_id}/preparation"
+    assert client.post(url, data={"target_status": "preparing"}).status_code == 403
+    assert app.test_client().post(url, data={"target_status": "preparing"}).headers["Location"] == "/login"
+    assert order_states(app) == [("paid", "pending")]
+
+
+@pytest.mark.parametrize("target", ["ready", "picked_up", "unknown", ""])
+def test_preparation_rejects_skips_and_invalid_status(app, client, merchant, target):
+    login_token(client)
+    order_id, = place_orders(app, client, 1)
+    client.post("/payment/mock", data={"order_id": order_id})
+    response = merchant.post(
+        f"/merchant/orders/{order_id}/preparation", data={"target_status": target}, follow_redirects=True
+    )
+    assert "操作無效" in response.get_data(as_text=True)
+    assert order_states(app) == [("paid", "pending")]
+
+
+def test_preparation_progress_and_replays_are_visible_to_student(app, client, merchant):
+    login_token(client)
+    order_id, = place_orders(app, client, 1)
+    url = f"/merchant/orders/{order_id}/preparation"
+    client.post("/payment/mock", data={"order_id": order_id})
+    assert "待接單" in client.get("/checkout").get_data(as_text=True)
+    for target, label in [("preparing", "備餐中"), ("ready", "可取餐"), ("picked_up", "已取餐")]:
+        page = merchant.get("/merchant/orders").get_data(as_text=True)
+        assert f'action="{url}"' in page and f'name="target_status" value="{target}"' in page
+        for _ in range(2):
+            response = merchant.post(url, data={"target_status": target})
+            assert response.headers["Location"] == "/merchant/orders"
+            assert order_states(app) == [("paid", target)]
+            checkout = client.get("/checkout").get_data(as_text=True)
+            assert "已付款" in checkout and label in checkout
+
+    page = merchant.get("/merchant/orders").get_data(as_text=True)
+    assert "已取餐" in page and 'name="target_status"' not in page
+    merchant.post(url, data={"target_status": "preparing"})
+    assert order_states(app) == [("paid", "picked_up")]
+
+
+def test_split_orders_progress_independently_and_stay_in_latest_student_batch(app, client, merchant):
+    login_token(client)
+    first, second = place_orders(app, client, 1, 3)
+    for order_id in (first, second):
+        client.post("/payment/mock", data={"order_id": order_id})
+    merchant.post(f"/merchant/orders/{second}/preparation", data={"target_status": "preparing"})
+    assert order_states(app) == [("paid", "pending"), ("paid", "preparing")]
+    page = client.get("/checkout").get_data(as_text=True)
+    assert "待接單" in page and "備餐中" in page
+    other = app.test_client()
+    login_token(other, "student-b")
+    assert "備餐中" not in other.get("/checkout").get_data(as_text=True)
+    place_orders(app, client, 2)
+    assert "備餐中" not in client.get("/checkout").get_data(as_text=True)
+
+
+def test_migrate_db_preserves_orders_and_progress_on_rerun(app, client, merchant):
+    login_token(client)
+    first, _ = place_orders(app, client, 1, 3)
+    client.post("/payment/mock", data={"order_id": first})
+    with app.app_context():
+        db = get_db()
+        # Reproduce the previous multi-merchant schema in the temporary test database.
+        db.execute("ALTER TABLE orders DROP COLUMN preparation_status")
+        products = db.execute("SELECT * FROM products ORDER BY id").fetchall()
+        orders = db.execute("SELECT * FROM orders ORDER BY id").fetchall()
+        items = db.execute("SELECT * FROM order_items ORDER BY id").fetchall()
+
+    runner = app.test_cli_runner()
+    result = runner.invoke(args=["migrate-db"])
+    assert result.exit_code == 0 and "已保留資料並升級" in result.output
+    assert order_states(app) == [("paid", "pending"), ("unpaid", "pending")]
+    with app.app_context():
+        db = get_db()
+        assert db.execute("SELECT * FROM products ORDER BY id").fetchall() == products
+        assert db.execute("SELECT * FROM order_items ORDER BY id").fetchall() == items
+        assert db.execute(
+            "SELECT id, session_token, merchant_id, checkout_batch_id, total_amount, payment_status, created_at "
+            "FROM orders ORDER BY id"
+        ).fetchall() == orders
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    merchant.post(f"/merchant/orders/{first}/preparation", data={"target_status": "preparing"})
+    result = runner.invoke(args=["migrate-db"])
+    assert result.exit_code == 0 and "已是最新版" in result.output
+    assert order_states(app) == [("paid", "preparing"), ("unpaid", "pending")]

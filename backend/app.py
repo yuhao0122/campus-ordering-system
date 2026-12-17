@@ -263,6 +263,18 @@ def create_app(test_config=None):
     def merchant_orders():
         return render_template("merchant/orders.html", orders=models.list_orders())
 
+    @app.post("/merchant/orders/<int:order_id>/preparation")
+    @merchant_required
+    def merchant_update_preparation(order_id):
+        if order_id > 2**63 - 1:
+            abort(404)
+        try:
+            models.advance_preparation(order_id, request.form.get("target_status"))
+            flash(f"訂單 {order_id} 的備餐狀態已更新。", "success")
+        except models.DomainError as error:
+            flash(str(error), "warning")
+        return redirect(url_for("merchant_orders"))
+
     @app.post("/merchant/select")
     @merchant_required
     def merchant_select():
