@@ -48,7 +48,7 @@ def _positive_int(value):
         number = int(value)
     except (TypeError, ValueError):
         return None
-    return number if str(value).strip() == str(number) and number > 0 else None
+    return number if str(value).strip() == str(number) and 0 < number <= 2**63 - 1 else None
 
 
 def create_app(test_config=None):
@@ -196,6 +196,11 @@ def create_app(test_config=None):
             orders=models.get_recent_orders(session["cart_token"]),
         )
 
+    @app.get("/orders")
+    @student_required
+    def student_orders():
+        return render_template("student/orders.html", orders=models.list_orders_by_student(session["cart_token"]))
+
     @app.post("/orders/create")
     @student_required
     def create_order():
@@ -216,16 +221,17 @@ def create_app(test_config=None):
     @app.post("/payment/mock")
     @student_required
     def mock_payment():
+        destination = "student_orders" if request.form.get("return_to") == "orders" else "checkout"
         order_id = _positive_int(request.form.get("order_id"))
         if order_id is None:
             flash("訂單資料不正確。", "danger")
-            return redirect(url_for("checkout"))
+            return redirect(url_for(destination))
         try:
             changed = models.pay_order(session["cart_token"], order_id)
             flash("模擬付款成功。" if changed else "此訂單已付款。", "success" if changed else "info")
         except models.DomainError as error:
             flash(str(error), "danger")
-        return redirect(url_for("checkout"))
+        return redirect(url_for(destination))
 
     def current_merchant_id():
         merchant_id = session.get("merchant_id")
@@ -256,6 +262,39 @@ def create_app(test_config=None):
                 flash("商品新增成功。", "success")
             except models.DomainError as error:
                 flash(str(error), "danger")
+        return redirect(url_for("merchant_products"))
+
+    @app.post("/merchant/products/<int:product_id>/edit")
+    @merchant_required
+    def merchant_edit_product(product_id):
+        if product_id > 2**63 - 1:
+            abort(404)
+        name = request.form.get("name", "").strip()
+        price = _positive_int(request.form.get("price"))
+        if not name or price is None:
+            flash("商品名稱不可空白，價格必須是正整數。", "warning")
+        else:
+            try:
+                models.update_product(current_merchant_id(), product_id, name, price)
+                flash("商品資訊已更新。", "success")
+            except models.DomainError as error:
+                flash(str(error), "warning")
+        return redirect(url_for("merchant_products"))
+
+    @app.post("/merchant/products/<int:product_id>/availability")
+    @merchant_required
+    def merchant_product_availability(product_id):
+        if product_id > 2**63 - 1:
+            abort(404)
+        availability = request.form.get("is_available")
+        if availability not in ("0", "1"):
+            flash("商品狀態格式不正確。", "warning")
+        else:
+            try:
+                models.set_product_availability(current_merchant_id(), product_id, availability == "1")
+                flash("商品已上架。" if availability == "1" else "商品已下架。", "success")
+            except models.DomainError as error:
+                flash(str(error), "warning")
         return redirect(url_for("merchant_products"))
 
     @app.get("/merchant/orders")
