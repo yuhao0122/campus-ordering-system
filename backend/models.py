@@ -46,14 +46,36 @@ def init_db():
     existing = {row[1] for row in db.execute("PRAGMA table_info(products)")}
     if existing and "merchant_id" not in existing:
         raise RuntimeError("偵測到舊版資料庫；請先執行 flask --app app migrate-db。")
-    db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+    added_users = not _table_exists(db, "users")
+    schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+    db.executescript(schema)
+    changed_items = upgrade_order_items(db, schema)
     order_columns = {row[1] for row in db.execute("PRAGMA table_info(orders)")}
     if "preparation_status" in order_columns:
-        return False
+        return added_users or changed_items
     db.execute(
         "ALTER TABLE orders ADD COLUMN preparation_status TEXT NOT NULL DEFAULT 'pending' "
         "CHECK (preparation_status IN ('pending', 'preparing', 'ready', 'picked_up'))"
     )
+    return True
+
+
+def upgrade_order_items(db, schema):
+    """Keep the purchase snapshot even when a product is removed."""
+    if not any(row[1] == "product_id" and row[3] for row in db.execute("PRAGMA table_info(order_items)")):
+        return False
+    create_items = next(sql for sql in schema.split(";") if "CREATE TABLE IF NOT EXISTS order_items" in sql)
+    db.execute("SAVEPOINT upgrade_items")
+    try:
+        db.execute("ALTER TABLE order_items RENAME TO old_order_items")
+        db.execute(create_items)
+        db.execute("INSERT INTO order_items SELECT id,order_id,product_id,product_name,quantity,unit_price FROM old_order_items")
+        db.execute("DROP TABLE old_order_items")
+    except Exception:
+        db.execute("ROLLBACK TO upgrade_items")
+        raise
+    finally:
+        db.execute("RELEASE upgrade_items")
     return True
 
 
@@ -245,18 +267,22 @@ def create_orders_from_cart(session_token, idempotency_key):
         groups = OrderedDict()
         for row in rows:
             groups.setdefault(row["merchant_id"], []).append(row)
+        created = []
         for merchant_id, items in groups.items():
             total = sum(item["price"] * item["quantity"] for item in items)
             order_id = db.execute(
                 "INSERT INTO orders(session_token,merchant_id,checkout_batch_id,total_amount) VALUES (?,?,?,?)",
                 (session_token, merchant_id, batch_id, total),
             ).lastrowid
+            created.append((order_id, merchant_id, total))
             db.executemany(
                 "INSERT INTO order_items(order_id,product_id,product_name,quantity,unit_price) VALUES (?,?,?,?,?)",
                 [(order_id, item["product_id"], item["name"], item["quantity"], item["price"]) for item in items],
             )
         db.execute("DELETE FROM cart_items WHERE cart_id=?", (rows[0]["cart_id"],))
         db.commit()
+        for order_id, merchant_id, total in created:
+            current_app.logger.info("[訂單 #%s] 已建立｜商家 #%s｜NT$%s", order_id, merchant_id, total)
         return batch_id, False
     except Exception:
         db.rollback()
@@ -278,6 +304,21 @@ def list_orders_by_student(session_token):
 
 def list_orders_by_merchant(merchant_id):
     return _load_orders("o.merchant_id=?", (merchant_id,))
+
+
+def order_updates(user):
+    """Only active orders are needed to detect new, changed or collected meals."""
+    if user["role"] == "merchant":
+        scope, owner = "o.merchant_id", user["merchant_id"]
+    else:
+        scope, owner = "o.session_token", user["owner_token"]
+    rows = get_db().execute(
+        "SELECT o.id, m.name, o.payment_status, o.preparation_status "
+        "FROM orders o JOIN merchants m ON m.id=o.merchant_id "
+        f"WHERE {scope}=? AND o.preparation_status!='picked_up' ORDER BY o.id DESC",
+        (owner,),
+    )
+    return [dict(row) for row in rows]
 
 
 def list_orders():
@@ -303,10 +344,10 @@ def _load_orders(where, params):
     return result
 
 
-def advance_preparation(order_id, target_status):
+def advance_preparation(merchant_id, order_id, target_status):
     db = get_db()
     order = db.execute(
-        "SELECT payment_status, preparation_status FROM orders WHERE id=?", (order_id,)
+        "SELECT payment_status, preparation_status FROM orders WHERE id=? AND merchant_id=?", (order_id, merchant_id)
     ).fetchone()
     if order is None:
         raise DomainError("找不到指定訂單。")
@@ -318,11 +359,12 @@ def advance_preparation(order_id, target_status):
 
     # Another submission may have advanced this order since the SELECT.
     cursor = db.execute(
-        "UPDATE orders SET preparation_status=? WHERE id=? AND payment_status='paid' AND preparation_status=?",
-        (target_status, order_id, current),
+        "UPDATE orders SET preparation_status=? WHERE id=? AND payment_status='paid' AND preparation_status=? AND merchant_id=?",
+        (target_status, order_id, current, merchant_id),
     )
     if cursor.rowcount != 1:
         raise DomainError("訂單狀態已變更，請確認最新進度。")
+    current_app.logger.info("[訂單 #%s] %s｜商家 #%s", order_id, PREPARATION_LABELS[target_status], merchant_id)
 
 
 def pay_order(session_token, order_id):
@@ -332,5 +374,8 @@ def pay_order(session_token, order_id):
         raise DomainError("找不到可付款的訂單。")
     if row["payment_status"] == "paid":
         return False
-    db.execute("UPDATE orders SET payment_status='paid' WHERE id=? AND session_token=? AND payment_status='unpaid'", (order_id, session_token))
+    cursor = db.execute("UPDATE orders SET payment_status='paid' WHERE id=? AND session_token=? AND payment_status='unpaid'", (order_id, session_token))
+    if not cursor.rowcount:
+        return False
+    current_app.logger.info("[訂單 #%s] 模擬付款成功", order_id)
     return True

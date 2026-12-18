@@ -11,15 +11,13 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m flask --app app init-db
-.\.venv\Scripts\python.exe -m backend.seed
-.\.venv\Scripts\python.exe run.py
+.\.venv\Scripts\python.exe app.py
 ```
 
 若舊版 `instance/campus_ordering.db` 已存在，`init-db` 會停止並提示 migration；保留資料的升級指令是：
 
 ```powershell
 .\.venv\Scripts\python.exe -m flask --app app migrate-db
-.\.venv\Scripts\python.exe -m backend.seed
 ```
 
 不要直接刪除有需要保留資料的 DB。測試：
@@ -38,17 +36,23 @@ py -m venv .venv
 | POST | `/cart/update` | `product_id`, `quantity` |
 | POST | `/cart/remove` | `product_id` |
 | GET | `/checkout` | 結帳摘要與最近訂單 |
-| GET | `/orders` | 我的訂單，顯示本次學生工作階段的所有訂單 |
+| GET | `/orders` | 我的訂單，顯示此學生帳號的所有訂單 |
 | POST | `/orders/create` | `idempotency_key` |
 | POST | `/payment/mock` | `order_id` |
 | GET/POST | `/merchant/products` | 商品列表；新增欄位 `name`, `price` |
 | POST | `/merchant/products/<id>/edit` | 編輯商品，欄位 `name`, `price` |
 | POST | `/merchant/products/<id>/availability` | 上下架商品，欄位 `is_available` 為 0 或 1 |
-| GET | `/merchant/orders` | 所有商家的訂單總覽 |
-| POST | `/merchant/select` | Demo 商家切換欄位 `merchant_id` |
+| GET | `/merchant/orders` | 登入商家的訂單 |
+| GET/POST | `/register` | 學生填學號，商家填商家帳號與店名，兩者皆需密碼與確認密碼 |
+| GET/POST | `/login` | 學號或商家帳號與密碼 |
+| POST | `/logout` | 結束登入 |
 
-學生以 session `cart_token` 隔離購物車／訂單；商家商品管理以 session `merchant_id` 限定目前商家，商家訂單頁則提供所有商家的訂單總覽並逐筆標示商家。seed 建立「校園食堂」與「飲料店」，預設使用第一位商家。切換路由已提供，前端切換控制可後續討論。
+所有 POST 表單須帶 csrf_token。學生帳號以固定隨機 owner_token 關聯購物車、結帳批次與訂單。歷史匿名資料保留，無法由新帳號認領。商家註冊會建立新店，僅能管理自己的商品及備餐進度。學號與店家身分尚未經外部驗證。
 
-商品下架後會從學生菜單隱藏，已加入購物車的下架商品需先移除才能結帳。訂單明細會保存下單時的商品名稱、單價及數量。學生登出後工作階段會清除，現階段尚無帳號或跨裝置查詢功能。
+初始化不提供預設帳號、店家或商品。請先註冊商家並新增商品，再以學號註冊學生測試點餐。學號與商家帳號共用唯一登入名稱，英文字母不分大小寫。測試使用暫存資料庫，從註冊商家開始。
 
-正式 UI 契約見 `docs/ui-backend-contract.md`；後端整合摘要見 `integration/api-contract.md`。
+未設定環境變數 SECRET_KEY 時，每次啟動會產生新金鑰，需重新登入。登入限制為每個程序每 IP 一分鐘 10 次，成功後重設。
+
+商品下架後會從學生菜單隱藏，已加入購物車的下架商品需先移除才能結帳。訂單明細會保存下單時的商品名稱、單價及數量。學生登出後重新登入可找回購物車與訂單。
+
+舊版 Demo 契約（登入與授權以本頁為準）見 `docs/ui-backend-contract.md`；後端整合摘要見 `integration/api-contract.md`。

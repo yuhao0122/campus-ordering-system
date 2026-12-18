@@ -1,11 +1,15 @@
+import logging
 import os
+import re
+import secrets
 from functools import wraps
 from uuid import uuid4
 
 import click
-from flask import Flask, abort, current_app, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
 
 from backend import models
+from backend.auth import install_auth
 
 
 ROLE_STUDENT = "student"
@@ -15,7 +19,13 @@ ROLE_HOME = {
     ROLE_STUDENT: "menu",
     ROLE_MERCHANT: "merchant_products",
 }
-PUBLIC_ENDPOINTS = {"login", "static", "health"}
+
+
+def keep_access_log(record):
+    """Suppress only successful polling in the Werkzeug development server."""
+    return record.levelno != logging.INFO or not re.search(
+        r'"GET /orders/updates(?:\?[^" ]*)? HTTP/[\d.]+" 200 ', record.getMessage()
+    )
 
 
 def current_role():
@@ -58,15 +68,16 @@ def create_app(test_config=None):
         static_folder=str(models.REPO_ROOT / "static"),
     )
     app.config.from_mapping(
-        SECRET_KEY=os.environ.get("SECRET_KEY", "dev-only-secret-change-before-deployment"),
+        SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
         DATABASE=str(models.DEFAULT_DATABASE),
     )
     if test_config:
         app.config.update(test_config)
+    logging.getLogger("werkzeug").addFilter(keep_access_log)
+    app.logger.setLevel(logging.INFO)
     app.teardown_appcontext(models.close_db)
 
-    def _database_ready():
-        return models._table_exists(models.get_db(), "merchants")
+    install_auth(app)
 
     @app.cli.command("init-db")
     def init_db_command():
@@ -78,47 +89,9 @@ def create_app(test_config=None):
         changed = models.migrate_legacy_db()
         click.echo("舊版資料庫已保留資料並升級。" if changed else "資料庫已是最新版。")
 
-    @app.before_request
-    def prepare_demo_session():
-        if request.endpoint in PUBLIC_ENDPOINTS or request.endpoint is None:
-            return None
-        if current_role() not in ROLE_HOME:
-            flash("請先登入。", "warning")
-            return redirect(url_for("login"))
-        if current_role() == ROLE_STUDENT:
-            session.setdefault("cart_token", str(uuid4()))
-            return
-        if "merchant_id" not in session:
-            merchants = models.list_merchants() if _database_ready() else []
-            if merchants:
-                session["merchant_id"] = merchants[0]["id"]
-
     @app.get("/")
     def index():
         return redirect(url_for(home_endpoint(current_role())))
-    @app.route("/login", methods=["GET", "POST"])
-    def login():
-        if request.method == "POST":
-            role = request.form.get("role")
-            if role not in ROLE_HOME:
-                flash("請選擇學生或商家身分。", "danger")
-                return redirect(url_for("login"))
-
-            session.clear()
-            session["role"] = role
-            flash(f"已以{ROLE_LABELS[role]}身分登入。", "success")
-            return redirect(url_for(home_endpoint(role)))
-
-        if current_role() in ROLE_HOME:
-            return redirect(url_for(home_endpoint(current_role())))
-
-        return render_template("login.html")
-
-    @app.post("/logout")
-    def logout():
-        session.clear()
-        flash("已登出。", "info")
-        return redirect(url_for("login"))
 
     @app.errorhandler(403)
     def forbidden(_error):
@@ -127,6 +100,12 @@ def create_app(test_config=None):
     @app.get("/health")
     def health():
         return jsonify(status="ok")
+
+    @app.get("/orders/updates")
+    def order_updates():
+        response = jsonify(user=g.user["id"], orders=models.order_updates(g.user))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @app.get("/menu")
     @student_required
@@ -236,7 +215,7 @@ def create_app(test_config=None):
     def current_merchant_id():
         merchant_id = session.get("merchant_id")
         if merchant_id is None:
-            raise models.DomainError("目前沒有可用商家，請先執行 seed。")
+            raise models.DomainError("目前沒有可用商家，請先註冊商家。")
         return merchant_id
 
     @app.get("/merchant/products")
@@ -300,7 +279,7 @@ def create_app(test_config=None):
     @app.get("/merchant/orders")
     @merchant_required
     def merchant_orders():
-        return render_template("merchant/orders.html", orders=models.list_orders())
+        return render_template("merchant/orders.html", orders=models.list_orders_by_merchant(current_merchant_id()))
 
     @app.post("/merchant/orders/<int:order_id>/preparation")
     @merchant_required
@@ -308,23 +287,11 @@ def create_app(test_config=None):
         if order_id > 2**63 - 1:
             abort(404)
         try:
-            models.advance_preparation(order_id, request.form.get("target_status"))
+            models.advance_preparation(current_merchant_id(), order_id, request.form.get("target_status"))
             flash(f"訂單 {order_id} 的備餐狀態已更新。", "success")
         except models.DomainError as error:
             flash(str(error), "warning")
         return redirect(url_for("merchant_orders"))
-
-    @app.post("/merchant/select")
-    @merchant_required
-    def merchant_select():
-        merchant_id = _positive_int(request.form.get("merchant_id"))
-        allowed = {merchant["id"] for merchant in models.list_merchants()}
-        if merchant_id not in allowed:
-            flash("找不到指定商家。", "danger")
-        else:
-            session["merchant_id"] = merchant_id
-            flash("商家身分已切換。", "success")
-        return redirect(url_for("merchant_products"))
 
     return app
 

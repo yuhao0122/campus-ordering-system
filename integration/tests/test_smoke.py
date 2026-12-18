@@ -4,16 +4,12 @@ import pytest
 
 from backend.app import create_app
 from backend.models import get_db, init_db
-from backend.seed import seed_data
 
 
 @pytest.fixture
-def app(tmp_path):
-    application = create_app({"TESTING": True, "SECRET_KEY": "test", "DATABASE": str(tmp_path / "test.db")})
-    with application.app_context():
-        init_db()
-        seed_data()
-    return application
+def app(registered_app):
+    registered_app.config["CSRF_ENABLED"] = False
+    return registered_app
 
 
 @pytest.fixture
@@ -22,10 +18,15 @@ def client(app):
 
 
 def login_token(client, token="student-a", merchant_id=1, role="student"):
-    assert client.post("/login", data={"role": role}).status_code == 302
-    with client.session_transaction() as session:
-        session["cart_token"] = token
-        session["merchant_id"] = merchant_id
+    client.post("/logout")
+    username = token if role == "student" else f"shop-{merchant_id}"
+    if role == "student":
+        response = client.post("/register", data={
+            "role": role, "student_number": token, "password": "test-only-password",
+            "confirm_password": "test-only-password",
+        })
+        assert response.location == "/login"
+    return client.post("/login", data={"username": username, "password": "test-only-password"})
 
 
 def add(client, product_id, quantity=1, follow=True):
@@ -50,9 +51,8 @@ def test_health_schema_foreign_keys_and_idempotent_init(app, client):
         assert db.execute("SELECT COUNT(*) FROM products").fetchone()[0] == before
 
 
-def test_seed_idempotent_and_menu_renders_data(app, client):
+def test_registered_merchants_menu(app, client):
     with app.app_context():
-        seed_data(); seed_data()
         assert get_db().execute("SELECT COUNT(*) FROM merchants").fetchone()[0] == 2
         assert get_db().execute("SELECT COUNT(*) FROM products").fetchone()[0] == 4
     login_token(client)
@@ -147,12 +147,12 @@ def test_merchant_data_is_isolated(app, client):
     login_token(client, role="merchant")
     products_a = client.get("/merchant/products").get_data(as_text=True)
     assert "雞腿便當" in products_a and "紅茶" not in products_a
-    with client.session_transaction() as session: session["merchant_id"] = 2
+    login_token(client, merchant_id=2, role="merchant")
     products_b = client.get("/merchant/products").get_data(as_text=True)
     assert "紅茶" in products_b and "雞腿便當" not in products_b
 
 
-def test_merchant_orders_renders_all_merchants(app, client):
+def test_merchant_orders_renders_only_own_store(app, client):
     login_token(client, merchant_id=1)
     add(client, 1, 2)
     add(client, 3, 1)
@@ -165,12 +165,12 @@ def test_merchant_orders_renders_all_merchants(app, client):
     assert response.status_code == 200
     assert "雞腿便當 × 2" in page
     assert "NT$170" in page
-    assert "紅茶 × 1" in page
-    assert "NT$25" in page
+    assert "紅茶 × 1" not in page
+    assert "NT$25" not in page
     assert "校園食堂" in page
-    assert "飲料店" in page
+    assert "飲料店" not in page
     assert "未付款" in page
-    assert "查看所有商家的學生訂單" in page
+    assert "查看本店的學生訂單" in page
 
 
 def test_demo_roles_share_the_order_and_payment_workflow(app):
@@ -178,8 +178,8 @@ def test_demo_roles_share_the_order_and_payment_workflow(app):
     merchant = app.test_client()
     assert student.get("/menu").headers["Location"] == "/login"
     assert student.get("/login").status_code == 200
-    assert student.post("/login", data={"role": "student"}).headers["Location"] == "/menu"
-    assert merchant.post("/login", data={"role": "merchant"}).headers["Location"] == "/merchant/products"
+    assert login_token(student).headers["Location"] == "/menu"
+    assert login_token(merchant, role="merchant").headers["Location"] == "/merchant/products"
     assert student.get("/merchant/orders").status_code == 403
     assert merchant.post("/cart/add").status_code == 403
 
@@ -311,11 +311,62 @@ def test_preparation_progress_and_replays_are_visible_to_student(app, client, me
     assert order_states(app) == [("paid", "picked_up")]
 
 
+def test_poll_access_logs(caplog):
+    import logging
+    logger = logging.getLogger("werkzeug")
+    with caplog.at_level(logging.INFO, logger="werkzeug"):
+        for path, code in (("/orders/updates", 200), ("/orders/updates", 401),
+                           ("/orders/updates", 500), ("/orders", 200)):
+            logger.info('localhost - - [time] "GET %s HTTP/1.1" %s -', path, code)
+    assert len(caplog.records) == 3
+    assert "401" in caplog.text and "500" in caplog.text and "GET /orders HTTP" in caplog.text
+
+
+def test_log_only_actual_order_changes(app, client, merchant, caplog):
+    login_token(client)
+    add(client, 1)
+    key = checkout_key(client)
+    for _ in range(2):
+        client.post("/orders/create", data={"idempotency_key": key})
+        client.post("/payment/mock", data={"order_id": 1})
+    for status in ("preparing", "preparing", "ready", "picked_up"):
+        merchant.post("/merchant/orders/1/preparation", data={"target_status": status})
+    events = [msg for msg in caplog.messages if msg.startswith("[訂單 #1]")]
+    assert [msg.split("｜")[0] for msg in events] == [
+        "[訂單 #1] " + action for action in ("已建立", "模擬付款成功", "備餐中", "可取餐", "已取餐")
+    ]
+
+
+def test_live_updates_are_private_and_follow_pickup(app, client, merchant):
+    path = "/orders/updates"
+    other = app.test_client()
+    assert other.get(path).status_code == 401
+    login_token(other, "student-b")
+    login_token(client)
+    assert merchant.get(path).json["orders"] == []
+    first, second = place_orders(app, client, 1, 3)
+    snapshot = merchant.get(path)
+    assert snapshot.cache_control.no_store and "Set-Cookie" not in snapshot.headers
+    assert [row["id"] for row in snapshot.json["orders"]] == [first]
+    assert other.get(path).json["orders"] == []
+    client.post("/payment/mock", data={"order_id": first})
+    assert merchant.get(path).json["orders"][0]["payment_status"] == "paid"
+    for status in ("preparing", "ready", "picked_up"):
+        merchant.post(f"/merchant/orders/{first}/preparation", data={"target_status": status})
+        states = {row["id"]: row["preparation_status"] for row in client.get(path).json["orders"]}
+        assert states[second] == "pending"
+        assert states.get(first) == (None if status == "picked_up" else status)
+        assert other.get(path).json["orders"] == []
+    assert merchant.get(path).json["orders"] == []
+    assert "已取餐" in client.get("/orders").text
+
+
 def test_split_orders_progress_independently_and_stay_in_latest_student_batch(app, client, merchant):
     login_token(client)
     first, second = place_orders(app, client, 1, 3)
     for order_id in (first, second):
         client.post("/payment/mock", data={"order_id": order_id})
+    login_token(merchant, merchant_id=2, role="merchant")
     merchant.post(f"/merchant/orders/{second}/preparation", data={"target_status": "preparing"})
     assert order_states(app) == [("paid", "pending"), ("paid", "preparing")]
     page = client.get("/checkout").get_data(as_text=True)

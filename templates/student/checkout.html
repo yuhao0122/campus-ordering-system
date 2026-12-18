@@ -45,6 +45,7 @@
           </div>
           <p class="small text-secondary mb-3">金額由後端依資料庫重新計算，前端僅供顯示。</p>
           <form method="post" action="{{ url_for('create_order') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             {% if idempotency_key is defined and idempotency_key %}
               <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
             {% endif %}
@@ -56,11 +57,12 @@
   </div>
 {% endif %}
 
+<section id="live-orders">
 {% if order_list %}
   <div class="card">
     <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
       模擬付款與備餐狀態
-      <small class="text-secondary">重新整理頁面即可查看最新進度</small>
+      <small class="text-secondary">備餐進度會自動更新</small>
     </div>
     <div class="card-body">
       {% for current_order in order_list %}
@@ -104,6 +106,7 @@
               <div class="alert alert-success mb-0 py-2 px-3" role="alert">付款成功，訂單已成立。</div>
             {% else %}
               <form method="post" action="{{ url_for('mock_payment') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="order_id" value="{{ current_order.order_id }}">
                 <button class="btn btn-success" type="submit">模擬付款</button>
               </form>
@@ -122,4 +125,5 @@
     </div>
   </div>
 {% endif %}
+</section>
 {% endblock %}
