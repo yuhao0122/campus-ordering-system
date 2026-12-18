@@ -23,6 +23,8 @@
             <label class="form-label" for="product-price">商品價格（NT$）</label>
             <input class="form-control" id="product-price" type="number" name="price" min="1" step="1" required>
           </div>
+          <label class="form-label" for="stock">庫存（留空不限量）</label>
+          <input class="form-control mb-3" id="stock" type="number" name="stock" min="0" max="999999999">
           <button class="btn btn-primary w-100" type="submit">新增商品</button>
         </form>
       </div>
@@ -46,7 +48,9 @@
             <tbody>
               {% for product in products %}
                 <tr>
-                  <td>{{ product.name }}</td>
+                  <td>{{ product.name }}
+                    <div class="small text-secondary">{{ '不限量' if product.stock is none else ('已售完' if not product.stock else '剩餘 %s 份'|format(product.stock)) }}</div>
+                  </td>
                   <td>NT${{ product.price }}</td>
                   <td>
                     {% if product.is_available %}
@@ -64,6 +68,10 @@
                         <input class="form-control form-control-sm mb-2" id="edit-name-{{ product.id }}" name="name" value="{{ product.name }}" required>
                         <label class="form-label" for="edit-price-{{ product.id }}">價格（NT$）</label>
                         <input class="form-control form-control-sm mb-2" id="edit-price-{{ product.id }}" type="number" name="price" value="{{ product.price }}" min="1" step="1" required>
+                        {% set stock = product.stock if product.stock is not none else '' %}
+                        <input type="hidden" name="original" value="{{ stock }}">
+                        <label class="form-label" for="stock-{{ product.id }}">補貨後庫存（留空不限量）</label>
+                        <input class="form-control form-control-sm mb-2" id="stock-{{ product.id }}" type="number" name="stock" value="{{ stock }}" min="0" max="999999999">
                         <button class="btn btn-sm btn-primary" type="submit">儲存商品</button>
                       </form>
                     </details>

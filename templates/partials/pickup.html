@@ -1,0 +1,18 @@
+{% macro pickup(order) %}
+  {% if order.eta %}
+    <span class="d-block small text-nowrap {{ 'text-danger' if order.delayed else 'text-primary' }}">
+      預估取餐 {{ order.eta|local_time }}{% if order.delayed %} · 已延遲{% endif %}
+    </span>
+  {% endif %}
+{% endmacro %}
+
+{% macro cancel(order, destination) %}
+  {% if not order.closed_reason and order.payment_status == 'unpaid' %}
+    <form method="post" action="{{ url_for('cancel_order', order_id=order.order_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="return_to" value="{{ destination }}">
+      {% if order.expires_at %}<small>付款期限 {{ order.expires_at|local_time }}</small>{% endif %}
+      <button class="btn btn-sm btn-outline-danger" type="submit">取消訂單</button>
+    </form>
+  {% endif %}
+{% endmacro %}
