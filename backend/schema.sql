@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS merchants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_status TEXT NOT NULL DEFAULT 'open' CHECK (business_status IN ('open','paused','closed')),
     name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -8,6 +9,7 @@ CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     merchant_id INTEGER NOT NULL,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    stock INTEGER CHECK (stock IS NULL OR (typeof(stock)='integer' AND stock>=0)),
     description TEXT,
     price INTEGER NOT NULL CHECK (typeof(price) = 'integer' AND price > 0),
     image_url TEXT,
@@ -49,6 +51,8 @@ CREATE TABLE IF NOT EXISTS orders (
     payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'paid', 'failed')),
     preparation_status TEXT NOT NULL DEFAULT 'pending'
         CHECK (preparation_status IN ('pending', 'preparing', 'ready', 'picked_up')),
+    order_status TEXT NOT NULL DEFAULT 'active' CHECK (order_status IN ('active', 'cancelled')),
+    refunded_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (merchant_id) REFERENCES merchants(id) ON DELETE RESTRICT,
     FOREIGN KEY (checkout_batch_id) REFERENCES checkout_batches(id) ON DELETE SET NULL

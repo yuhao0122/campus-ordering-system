@@ -8,6 +8,19 @@
   <p class="text-secondary mb-0">新增、編輯商品，並依供應狀況調整上下架。</p>
 </div>
 
+<form class="card card-body mb-4" method="post" action="{{ url_for('change_business_status') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <label for="business-status" class="fw-semibold">本店營業狀態</label>
+    <select class="form-select w-auto" id="business-status" name="status">
+      {% for key, label in business_labels.items() %}
+        <option value="{{ key }}" {{ 'selected' if key == business_status }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-primary">更新營業狀態</button>
+    <small class="text-secondary">暫停接單或打烊後，仍可處理既有訂單。</small>
+  </div>
+</form>
 <div class="row g-4">
   <div class="col-12 col-lg-4">
     <div class="card">

@@ -41,7 +41,9 @@
             </td>
             <td>NT${{ order.total }}</td>
             <td>
-              {% if order.payment_status == 'paid' %}
+              {% if order.refunded_at %}
+                <span class="badge text-bg-danger">已退款</span>
+              {% elif order.payment_status == 'paid' %}
                 <span class="badge text-bg-success">已付款</span>
               {% else %}
                 <span class="badge text-bg-warning">未付款</span>
@@ -49,12 +51,14 @@
             </td>
             <td>
               <span class="badge {{ 'text-bg-success' if order.preparation_status == 'ready' else 'text-bg-secondary' }}">
-                {{ order.preparation_label }}
+                {{ '已取消' if order.order_status == 'cancelled' else order.preparation_label }}
               </span>
             </td>
             <td>{{ order.created_at }}</td>
             <td class="text-nowrap">
-              {% if order.payment_status != 'paid' %}
+              {% if order.order_status == 'cancelled' or order.refunded_at %}
+                <span class="small text-secondary">已結束</span>
+              {% elif order.payment_status != 'paid' %}
                 <span class="small text-secondary">等待付款</span>
               {% elif order.next_preparation_status %}
                 <form method="post" action="{{ url_for('merchant_update_preparation', order_id=order.order_id) }}">

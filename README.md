@@ -52,11 +52,20 @@ py -m venv .venv
 | POST | `/merchant/products/<id>/edit` | 編輯商品，欄位 `name`, `price` |
 | POST | `/merchant/products/<id>/availability` | 上下架商品，欄位 `is_available` 為 0 或 1 |
 | GET | `/merchant/orders` | 登入商家的訂單 |
+| GET | `/merchant/dashboard` | 本店營運統計，`period=today|week|month|custom`，自訂時另填 `start`、`end`（YYYY-MM-DD） |
 | GET/POST | `/register` | 學生填學號，商家填商家帳號與店名，兩者皆需密碼與確認密碼 |
 | GET/POST | `/login` | 學號或商家帳號與密碼 |
 | POST | `/logout` | 結束登入 |
 
 所有 POST 表單須帶 csrf_token。學生帳號以固定隨機 owner_token 關聯購物車、結帳批次與訂單。歷史匿名資料保留，無法由新帳號認領。商家註冊會建立新店，僅能管理自己的商品及備餐進度。學號與店家身分尚未經外部驗證。
+
+## 商家營運儀表板
+
+登入商家後由導覽列開啟。預設今日，近七日與近三十日均含今天。自訂日期含起訖日。統計依訂單建立時間，以台灣時間切日，資料庫時間採 UTC。營業額、訂單數、平均客單價與熱銷排行只計入已付款、未取消且未退款的訂單。訂單進度包含未付款訂單，排除已退款訂單，已取消訂單獨立計數。熱銷排行依售出數量取前十名。
+
+既有資料庫請先執行 `flask --app app migrate-db`。升級會新增訂單取消狀態與退款時間欄位，保留原有資料，可重複執行。退款以 `refunded_at` 非空表示，取消以 `order_status=cancelled` 表示。現有介面未提供取消或退款操作。
+
+瀏覽器驗收可執行 `python -m integration.dashboard_demo`，使用暫存資料庫，測試帳號為 `demo-shop`，密碼為 `dashboard-demo-123`。結束程序即移除暫存資料。驗收紀錄見 [儀表板驗收](integration/docs/dashboard-acceptance.md)。
 
 初始化不提供預設帳號、店家或商品。請先註冊商家並新增商品，再以學號註冊學生測試點餐。學號與商家帳號共用唯一登入名稱，英文字母不分大小寫。測試使用暫存資料庫，從註冊商家開始。
 
@@ -67,3 +76,7 @@ py -m venv .venv
 在連到同一份 SQLite 資料庫的裝置上，同一學生帳號共用購物車。若另一裝置修改內容或商家調整價格，請重新確認結帳頁的商品與金額。相同購物車內容重複送出只會建立一批訂單，重新加購相同商品則可再次結帳。
 
 舊版 Demo 契約（登入與授權以本頁為準）見 `docs/ui-backend-contract.md`；後端整合摘要見 `integration/api-contract.md`。
+
+## 商家營業狀態
+
+既有資料庫先執行 `flask --app app migrate-db`。商家在商品管理頁切換營業中、暫停接單或已打烊。若購物車中有店家無法接單，整批保留且不扣庫存。原有店家預設營業中，未綁定帳號的店家仍停用。商品 stock 為 NULL 時不限量，設定數量後於建單時扣除。測試站學生帳號 S123 與測試商家使用相同測試密碼。

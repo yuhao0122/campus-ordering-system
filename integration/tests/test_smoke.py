@@ -397,7 +397,10 @@ def test_migrate_db_preserves_orders_and_progress_on_rerun(app, client, merchant
         # Reproduce the previous multi-merchant schema in the temporary test database.
         db.execute("ALTER TABLE orders DROP COLUMN preparation_status")
         products = db.execute("SELECT * FROM products ORDER BY id").fetchall()
-        orders = db.execute("SELECT * FROM orders ORDER BY id").fetchall()
+        orders = db.execute(
+            "SELECT id, session_token, merchant_id, checkout_batch_id, total_amount, payment_status, created_at "
+            "FROM orders ORDER BY id"
+        ).fetchall()
         items = db.execute("SELECT * FROM order_items ORDER BY id").fetchall()
 
     runner = app.test_cli_runner()
@@ -482,3 +485,50 @@ def test_student_orders_all_batches_private_and_payment_returns_to_history(app, 
     assert "目前沒有訂單" in other.get("/orders").get_data(as_text=True)
     assert merchant.get("/orders").status_code == 403
     assert app.test_client().get("/orders").headers["Location"] == "/login"
+
+@pytest.mark.parametrize("status,label", [("paused", "暫停接單"), ("closed", "已打烊")])
+def test_business_status(app, client, merchant, status, label):
+    login_token(client)
+    first, = place_orders(app, client, 1)
+    client.post("/payment/mock", data={"order_id": first})
+    add(client, 1)
+    add(client, 3)
+    key = checkout_key(client)
+    path = "/merchant/business-status"
+    assert client.post(path, data={"status": status}).status_code == 403
+    merchant.post(path, data={"status": status, "merchant_id": 2})
+    assert label in client.get("/menu").text
+    assert label in add(client, 1).text
+    assert label in client.get("/checkout").text
+    result = client.post("/orders/create", data={"idempotency_key": key}, follow_redirects=True)
+    assert "校園食堂（" + label + "）" in result.text
+    assert len(order_states(app)) == 1
+    for target in ("preparing", "ready", "picked_up"):
+        merchant.post(f"/merchant/orders/{first}/preparation", data={"target_status": target})
+    assert order_states(app) == [("paid", "picked_up")]
+    with app.app_context():
+        db = get_db()
+        assert db.execute("SELECT business_status FROM merchants WHERE id=2").fetchone()[0] == "open"
+        db.execute("UPDATE products SET stock=0 WHERE id=3")
+    merchant.post(path, data={"status": "open"})
+    assert "庫存不足" in client.post("/orders/create", data={"idempotency_key": key}, follow_redirects=True).text
+    with app.app_context():
+        get_db().execute("UPDATE products SET stock=1 WHERE id=3")
+    client.post("/orders/create", data={"idempotency_key": key})
+    assert len(order_states(app)) == 3
+    assert "庫存不足" in add(client, 3).text
+
+
+def test_status_upgrade_and_csrf(registered_app):
+    with registered_app.app_context():
+        db = get_db()
+        db.execute("ALTER TABLE merchants DROP COLUMN business_status")
+        db.execute("ALTER TABLE products DROP COLUMN stock")
+        assert init_db()
+        db.execute("UPDATE merchants SET business_status='closed' WHERE id=1")
+        assert not init_db()
+        assert tuple(db.execute("SELECT name,business_status FROM merchants WHERE id=1").fetchone()) == ("校園食堂", "closed")
+    client = registered_app.test_client()
+    with client.session_transaction() as state:
+        state["user_id"] = 1
+    assert client.post("/merchant/business-status", data={"status": "open"}).status_code == 400

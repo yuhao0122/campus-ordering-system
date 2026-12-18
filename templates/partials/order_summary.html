@@ -28,6 +28,9 @@
               {% if group.merchant_linked is false %}
                 <span class="badge text-bg-warning">暫停接單，請先移除此店商品</span>
               {% endif %}
+              {% if group.merchant_linked and group.business_status != 'open' %}
+                <span class="badge text-bg-warning">{{ business_labels[group.business_status] }}，目前無法接單</span>
+              {% endif %}
             </th>
           </tr>
         {% endif %}

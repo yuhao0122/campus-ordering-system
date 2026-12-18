@@ -23,7 +23,9 @@
         <div class="card-body">
           <div class="d-flex flex-wrap gap-3 mb-3">
             <span>付款狀態
-              {% if order.payment_status == 'paid' %}
+              {% if order.refunded_at %}
+                <span class="badge text-bg-danger">已退款</span>
+              {% elif order.payment_status == 'paid' %}
                 <span class="badge text-bg-success">已付款</span>
               {% elif order.payment_status == 'failed' %}
                 <span class="badge text-bg-danger">付款失敗</span>
@@ -31,7 +33,7 @@
                 <span class="badge text-bg-warning">未付款</span>
               {% endif %}
             </span>
-            <span>取餐狀態 <span class="badge text-bg-secondary">{{ order.preparation_label }}</span></span>
+            <span>取餐狀態 <span class="badge text-bg-secondary">{{ '已取消' if order.order_status == 'cancelled' else order.preparation_label }}</span></span>
           </div>
           <ul class="list-group list-group-flush mb-3">
             {% for item in order['items'] %}
@@ -43,7 +45,9 @@
           </ul>
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
             <strong>訂單金額 <span class="text-primary">NT${{ order.total }}</span></strong>
-            {% if order.payment_status == 'unpaid' and not order.merchant_linked %}
+            {% if order.order_status == 'cancelled' or order.refunded_at %}
+              <span class="text-secondary">訂單已結束。</span>
+            {% elif order.payment_status == 'unpaid' and not order.merchant_linked %}
               <span class="text-secondary">店家暫停接單，暫時無法付款。</span>
             {% elif order.payment_status == 'unpaid' %}
               <form method="post" action="{{ url_for('mock_payment') }}">
