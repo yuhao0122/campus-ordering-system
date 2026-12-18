@@ -397,7 +397,10 @@ def test_migrate_db_preserves_orders_and_progress_on_rerun(app, client, merchant
         # Reproduce the previous multi-merchant schema in the temporary test database.
         db.execute("ALTER TABLE orders DROP COLUMN preparation_status")
         products = db.execute("SELECT * FROM products ORDER BY id").fetchall()
-        orders = db.execute("SELECT * FROM orders ORDER BY id").fetchall()
+        orders = db.execute(
+            "SELECT id, session_token, merchant_id, checkout_batch_id, total_amount, payment_status, created_at "
+            "FROM orders ORDER BY id"
+        ).fetchall()
         items = db.execute("SELECT * FROM order_items ORDER BY id").fetchall()
 
     runner = app.test_cli_runner()

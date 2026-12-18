@@ -53,13 +53,17 @@ def init_db():
     db.executescript(schema)
     changed_items = upgrade_order_items(db, schema)
     order_columns = {row[1] for row in db.execute("PRAGMA table_info(orders)")}
-    if "preparation_status" in order_columns:
-        return added_users or changed_items
-    db.execute(
-        "ALTER TABLE orders ADD COLUMN preparation_status TEXT NOT NULL DEFAULT 'pending' "
-        "CHECK (preparation_status IN ('pending', 'preparing', 'ready', 'picked_up'))"
-    )
-    return True
+    upgrades = {
+        "preparation_status": "TEXT NOT NULL DEFAULT 'pending' CHECK (preparation_status IN ('pending', 'preparing', 'ready', 'picked_up'))",
+        "order_status": "TEXT NOT NULL DEFAULT 'active' CHECK (order_status IN ('active', 'cancelled'))",
+        "refunded_at": "TEXT",
+    }
+    changed = False
+    for column, definition in upgrades.items():
+        if column not in order_columns:
+            db.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+            changed = True
+    return added_users or changed_items or changed
 
 
 def upgrade_order_items(db, schema):
@@ -338,7 +342,8 @@ def order_updates(user):
         "SELECT o.id, m.name, o.payment_status, o.preparation_status, "
         "EXISTS (SELECT 1 FROM users WHERE merchant_id=o.merchant_id) AS merchant_linked "
         "FROM orders o JOIN merchants m ON m.id=o.merchant_id "
-        f"WHERE {scope}=? AND o.preparation_status!='picked_up' ORDER BY o.id DESC",
+        f"WHERE {scope}=? AND o.preparation_status!='picked_up' AND o.order_status='active' "
+        "AND o.refunded_at IS NULL ORDER BY o.id DESC",
         (owner,),
     )
     return [dict(row) for row in rows]
@@ -352,7 +357,7 @@ def _load_orders(where, params):
     db = get_db()
     rows = list(db.execute(
         "SELECT o.id order_id,o.merchant_id,m.name merchant_name,o.created_at,o.total_amount total,"
-        "o.payment_status,o.preparation_status,u.id IS NOT NULL AS merchant_linked "
+        "o.payment_status,o.preparation_status,o.order_status,o.refunded_at,u.id IS NOT NULL AS merchant_linked "
         "FROM orders o JOIN merchants m ON m.id=o.merchant_id LEFT JOIN users u ON u.merchant_id=m.id "
         "WHERE " + where + " ORDER BY o.id DESC", params
     ))
@@ -371,10 +376,12 @@ def _load_orders(where, params):
 def advance_preparation(merchant_id, order_id, target_status):
     db = get_db()
     order = db.execute(
-        "SELECT payment_status, preparation_status FROM orders WHERE id=? AND merchant_id=?", (order_id, merchant_id)
+        "SELECT payment_status, preparation_status, order_status, refunded_at FROM orders WHERE id=? AND merchant_id=?", (order_id, merchant_id)
     ).fetchone()
     if order is None:
         raise DomainError("找不到指定訂單。")
+    if order["order_status"] == "cancelled" or order["refunded_at"] is not None:
+        raise DomainError("訂單已取消或退款，無法更新備餐狀態。")
     if order["payment_status"] != "paid":
         raise DomainError("訂單尚未完成付款，無法更新備餐狀態。")
     current = order["preparation_status"]
@@ -383,7 +390,8 @@ def advance_preparation(merchant_id, order_id, target_status):
 
     # Another submission may have advanced this order since the SELECT.
     cursor = db.execute(
-        "UPDATE orders SET preparation_status=? WHERE id=? AND payment_status='paid' AND preparation_status=? AND merchant_id=?",
+        "UPDATE orders SET preparation_status=? WHERE id=? AND payment_status='paid' AND preparation_status=? AND merchant_id=? "
+        "AND order_status='active' AND refunded_at IS NULL",
         (target_status, order_id, current, merchant_id),
     )
     if cursor.rowcount != 1:
@@ -394,16 +402,19 @@ def advance_preparation(merchant_id, order_id, target_status):
 def pay_order(session_token, order_id):
     db = get_db()
     row = db.execute(
-        "SELECT o.payment_status, u.id merchant_user_id FROM orders o LEFT JOIN users u ON u.merchant_id=o.merchant_id "
+        "SELECT o.payment_status, o.order_status, o.refunded_at, u.id merchant_user_id FROM orders o LEFT JOIN users u ON u.merchant_id=o.merchant_id "
         "WHERE o.id=? AND o.session_token=?", (order_id, session_token)
     ).fetchone()
     if row is None:
         raise DomainError("找不到可付款的訂單。")
+    if row["order_status"] == "cancelled" or row["refunded_at"] is not None:
+        raise DomainError("訂單已取消或退款，無法付款。")
     if row["payment_status"] == "paid":
         return False
     if row["merchant_user_id"] is None:
         raise DomainError("店家暫停接單，暫時無法付款。")
-    cursor = db.execute("UPDATE orders SET payment_status='paid' WHERE id=? AND session_token=? AND payment_status='unpaid'", (order_id, session_token))
+    cursor = db.execute("UPDATE orders SET payment_status='paid' WHERE id=? AND session_token=? AND payment_status='unpaid' "
+                        "AND order_status='active' AND refunded_at IS NULL", (order_id, session_token))
     if not cursor.rowcount:
         return False
     current_app.logger.info("[訂單 #%s] 模擬付款成功", order_id)

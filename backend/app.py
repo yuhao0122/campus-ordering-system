@@ -8,6 +8,7 @@ import click
 from flask import Flask, abort, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
 
 from backend import models
+from backend.dashboard import merchant_dashboard, resolve_range
 from backend.auth import install_auth
 
 
@@ -213,6 +214,25 @@ def create_app(test_config=None):
         if merchant_id is None:
             raise models.DomainError("目前沒有可用商家，請先註冊商家。")
         return merchant_id
+
+    @app.get("/merchant/dashboard")
+    @merchant_required
+    def merchant_dashboard_page():
+        period = request.args.get("period", "today")
+        start_text = request.args.get("start", "")
+        end_text = request.args.get("end", "")
+        try:
+            start, end, lower, upper = resolve_range(period, start_text, end_text)
+        except ValueError as error:
+            return render_template("merchant/dashboard.html", period=period, start_text=start_text,
+                                   end_text=end_text, error=str(error), report=None), 400
+        report = merchant_dashboard(current_merchant_id(), start, end, lower, upper)
+        response = app.make_response(render_template(
+            "merchant/dashboard.html", period=period, start_text=start.isoformat(),
+            end_text=end.isoformat(), report=report, error=None
+        ))
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @app.get("/merchant/products")
     @merchant_required
