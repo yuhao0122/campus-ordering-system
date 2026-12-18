@@ -25,6 +25,9 @@
             <th colspan="{{ columns }}" scope="colgroup">
               <span class="text-secondary small">商家</span>
               <span class="ms-1 fw-semibold">{{ group.merchant_name }}</span>
+              {% if group.merchant_linked is false %}
+                <span class="badge text-bg-warning">暫停接單，請先移除此店商品</span>
+              {% endif %}
             </th>
           </tr>
         {% endif %}

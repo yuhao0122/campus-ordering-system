@@ -3,7 +3,6 @@ import os
 import re
 import secrets
 from functools import wraps
-from uuid import uuid4
 
 import click
 from flask import Flask, abort, current_app, flash, g, jsonify, redirect, render_template, request, session, url_for
@@ -88,6 +87,7 @@ def create_app(test_config=None):
     def migrate_db_command():
         changed = models.migrate_legacy_db()
         click.echo("舊版資料庫已保留資料並升級。" if changed else "資料庫已是最新版。")
+        click.echo("可執行 flask --app app unlinked-merchants 查看尚未綁定帳號的店家。")
 
     @app.get("/")
     def index():
@@ -115,7 +115,7 @@ def create_app(test_config=None):
     @app.get("/cart")
     @student_required
     def cart():
-        groups, total = models.get_cart_groups(session["cart_token"])
+        groups, total, _ = models.get_cart_summary(session["cart_token"])
         return render_template("student/cart.html", merchant_groups=groups, total=total)
 
     @app.post("/cart/add")
@@ -128,7 +128,6 @@ def create_app(test_config=None):
             return redirect(url_for("menu"))
         try:
             models.add_cart_item(session["cart_token"], product_id, quantity)
-            session.pop("checkout_key", None)
         except models.DomainError as error:
             flash(str(error), "danger")
             return redirect(url_for("menu"))
@@ -163,10 +162,7 @@ def create_app(test_config=None):
     @app.get("/checkout")
     @student_required
     def checkout():
-        groups, total = models.get_cart_groups(session["cart_token"])
-        key = session.get("checkout_key")
-        if groups and not key:
-            key = session["checkout_key"] = str(uuid4())
+        groups, total, key = models.get_cart_summary(session["cart_token"])
         return render_template(
             "student/checkout.html",
             merchant_groups=groups,
@@ -184,7 +180,7 @@ def create_app(test_config=None):
     @student_required
     def create_order():
         key = request.form.get("idempotency_key", "").strip()
-        if not key or key != session.get("checkout_key"):
+        if not key:
             flash("結帳資訊已過期，請重新確認購物車。", "danger")
             return redirect(url_for("checkout"))
         try:

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import sqlite3
 from collections import OrderedDict
 from pathlib import Path
@@ -136,7 +138,7 @@ def list_products():
     rows = get_db().execute(
         "SELECT p.id, p.merchant_id, m.name merchant_name, p.name, p.description, p.price, "
         "p.image_url, p.is_available FROM products p JOIN merchants m ON m.id=p.merchant_id "
-        "WHERE p.is_available=1 ORDER BY p.id"
+        "JOIN users u ON u.merchant_id=m.id WHERE p.is_available=1 ORDER BY p.id"
     )
     return [_product_dict(row) for row in rows]
 
@@ -187,7 +189,10 @@ def get_or_create_cart(session_token):
 
 def add_cart_item(session_token, product_id, quantity):
     db = get_db()
-    product = db.execute("SELECT id, is_available FROM products WHERE id=?", (product_id,)).fetchone()
+    product = db.execute(
+        "SELECT p.is_available FROM products p JOIN users u ON u.merchant_id=p.merchant_id WHERE p.id=?",
+        (product_id,),
+    ).fetchone()
     if product is None:
         raise DomainError("找不到指定商品。")
     if not product["is_available"]:
@@ -205,7 +210,8 @@ def update_cart_item(session_token, product_id, quantity):
     db = get_db()
     item = db.execute(
         "SELECT p.is_available FROM cart_items ci JOIN carts c ON c.id=ci.cart_id "
-        "JOIN products p ON p.id=ci.product_id WHERE c.session_token=? AND ci.product_id=?",
+        "JOIN products p ON p.id=ci.product_id JOIN users u ON u.merchant_id=p.merchant_id "
+        "WHERE c.session_token=? AND ci.product_id=?",
         (session_token, product_id),
     ).fetchone()
     if item is None:
@@ -228,22 +234,38 @@ def remove_cart_item(session_token, product_id):
     return cursor.rowcount > 0
 
 
-def get_cart_groups(session_token):
-    rows = get_db().execute(
-        "SELECT p.merchant_id, m.name merchant_name, p.id product_id, p.name, p.price unit_price, ci.quantity "
+def _cart_rows(session_token):
+    return get_db().execute(
+        "SELECT c.id cart_id, ci.id item_id, p.merchant_id, m.name merchant_name, p.id product_id, "
+        "p.name, p.price unit_price, ci.quantity, p.is_available, u.id merchant_user_id "
         "FROM carts c JOIN cart_items ci ON ci.cart_id=c.id JOIN products p ON p.id=ci.product_id "
-        "JOIN merchants m ON m.id=p.merchant_id WHERE c.session_token=? ORDER BY p.merchant_id, p.id",
+        "JOIN merchants m ON m.id=p.merchant_id LEFT JOIN users u ON u.merchant_id=m.id "
+        "WHERE c.session_token=? ORDER BY p.merchant_id, p.id",
         (session_token,),
-    )
+    ).fetchall()
+
+
+def _checkout_key(rows):
+    # The same snapshot has one key on all devices. AUTOINCREMENT item IDs
+    # distinguish a new purchase even when its contents match an earlier one.
+    snapshot = json.dumps([tuple(row) for row in rows])
+    return hashlib.sha256(snapshot.encode()).hexdigest()
+
+
+def get_cart_summary(session_token):
+    rows = _cart_rows(session_token)
     groups = OrderedDict()
     total = 0
     for row in rows:
         subtotal = row["unit_price"] * row["quantity"]
-        group = groups.setdefault(row["merchant_id"], {"merchant_id": row["merchant_id"], "merchant_name": row["merchant_name"], "items": [], "subtotal": 0})
+        group = groups.setdefault(row["merchant_id"], {
+            "merchant_id": row["merchant_id"], "merchant_name": row["merchant_name"],
+            "merchant_linked": row["merchant_user_id"] is not None, "items": [], "subtotal": 0,
+        })
         group["items"].append({"merchant_id": row["merchant_id"], "product_id": row["product_id"], "name": row["name"], "unit_price": row["unit_price"], "quantity": row["quantity"], "subtotal": subtotal})
         group["subtotal"] += subtotal
         total += subtotal
-    return list(groups.values()), total
+    return list(groups.values()), total, _checkout_key(rows) if rows else None
 
 
 def create_orders_from_cart(session_token, idempotency_key):
@@ -254,22 +276,22 @@ def create_orders_from_cart(session_token, idempotency_key):
         if batch:
             db.commit()
             return batch["id"], True
-        rows = list(db.execute(
-            "SELECT c.id cart_id, p.id product_id, p.merchant_id, p.name, p.price, p.is_available, ci.quantity "
-            "FROM carts c JOIN cart_items ci ON ci.cart_id=c.id JOIN products p ON p.id=ci.product_id "
-            "WHERE c.session_token=? ORDER BY p.merchant_id, p.id", (session_token,)
-        ))
+        rows = _cart_rows(session_token)
         if not rows:
             raise DomainError("購物車是空的，無法建立訂單。")
+        if any(row["merchant_user_id"] is None for row in rows):
+            raise DomainError("購物車內有店家暫停接單，請移除該店商品後再結帳。")
         if any(not row["is_available"] for row in rows):
             raise DomainError("購物車內有商品已下架，請移除後再結帳。")
+        if idempotency_key != _checkout_key(rows):
+            raise DomainError("購物車或商品已變更，請重新確認後再送出訂單。")
         batch_id = db.execute("INSERT INTO checkout_batches(session_token,idempotency_key) VALUES (?,?)", (session_token,idempotency_key)).lastrowid
         groups = OrderedDict()
         for row in rows:
             groups.setdefault(row["merchant_id"], []).append(row)
         created = []
         for merchant_id, items in groups.items():
-            total = sum(item["price"] * item["quantity"] for item in items)
+            total = sum(item["unit_price"] * item["quantity"] for item in items)
             order_id = db.execute(
                 "INSERT INTO orders(session_token,merchant_id,checkout_batch_id,total_amount) VALUES (?,?,?,?)",
                 (session_token, merchant_id, batch_id, total),
@@ -277,7 +299,7 @@ def create_orders_from_cart(session_token, idempotency_key):
             created.append((order_id, merchant_id, total))
             db.executemany(
                 "INSERT INTO order_items(order_id,product_id,product_name,quantity,unit_price) VALUES (?,?,?,?,?)",
-                [(order_id, item["product_id"], item["name"], item["quantity"], item["price"]) for item in items],
+                [(order_id, item["product_id"], item["name"], item["quantity"], item["unit_price"]) for item in items],
             )
         db.execute("DELETE FROM cart_items WHERE cart_id=?", (rows[0]["cart_id"],))
         db.commit()
@@ -313,7 +335,8 @@ def order_updates(user):
     else:
         scope, owner = "o.session_token", user["owner_token"]
     rows = get_db().execute(
-        "SELECT o.id, m.name, o.payment_status, o.preparation_status "
+        "SELECT o.id, m.name, o.payment_status, o.preparation_status, "
+        "EXISTS (SELECT 1 FROM users WHERE merchant_id=o.merchant_id) AS merchant_linked "
         "FROM orders o JOIN merchants m ON m.id=o.merchant_id "
         f"WHERE {scope}=? AND o.preparation_status!='picked_up' ORDER BY o.id DESC",
         (owner,),
@@ -329,8 +352,9 @@ def _load_orders(where, params):
     db = get_db()
     rows = list(db.execute(
         "SELECT o.id order_id,o.merchant_id,m.name merchant_name,o.created_at,o.total_amount total,"
-        "o.payment_status,o.preparation_status "
-        "FROM orders o JOIN merchants m ON m.id=o.merchant_id WHERE " + where + " ORDER BY o.id DESC", params
+        "o.payment_status,o.preparation_status,u.id IS NOT NULL AS merchant_linked "
+        "FROM orders o JOIN merchants m ON m.id=o.merchant_id LEFT JOIN users u ON u.merchant_id=m.id "
+        "WHERE " + where + " ORDER BY o.id DESC", params
     ))
     result = []
     for row in rows:
@@ -369,11 +393,16 @@ def advance_preparation(merchant_id, order_id, target_status):
 
 def pay_order(session_token, order_id):
     db = get_db()
-    row = db.execute("SELECT payment_status FROM orders WHERE id=? AND session_token=?", (order_id, session_token)).fetchone()
+    row = db.execute(
+        "SELECT o.payment_status, u.id merchant_user_id FROM orders o LEFT JOIN users u ON u.merchant_id=o.merchant_id "
+        "WHERE o.id=? AND o.session_token=?", (order_id, session_token)
+    ).fetchone()
     if row is None:
         raise DomainError("找不到可付款的訂單。")
     if row["payment_status"] == "paid":
         return False
+    if row["merchant_user_id"] is None:
+        raise DomainError("店家暫停接單，暫時無法付款。")
     cursor = db.execute("UPDATE orders SET payment_status='paid' WHERE id=? AND session_token=? AND payment_status='unpaid'", (order_id, session_token))
     if not cursor.rowcount:
         return False

@@ -1,3 +1,4 @@
+import re
 import sqlite3
 
 import pytest
@@ -34,9 +35,8 @@ def add(client, product_id, quantity=1, follow=True):
 
 
 def checkout_key(client):
-    client.get("/checkout")
-    with client.session_transaction() as session:
-        return session["checkout_key"]
+    page = client.get("/checkout").text
+    return re.search(r'name="idempotency_key" value="([^"]+)"', page)[1]
 
 
 def test_health_schema_foreign_keys_and_idempotent_init(app, client):
@@ -220,6 +220,16 @@ def test_legacy_database_migration_preserves_products(tmp_path):
         assert models_migrate() is True
         row = get_db().execute("SELECT p.name,p.price,m.name FROM products p JOIN merchants m ON m.id=p.merchant_id").fetchone()
         assert tuple(row) == ("舊商品", 50, "校園食堂")
+    runner = application.test_cli_runner()
+    assert "校園食堂" in runner.invoke(args=["unlinked-merchants"]).output
+    result = runner.invoke(args=["link-merchant", "1", "legacy-shop"], input="test-only-password\ntest-only-password\n")
+    assert result.exit_code == 0
+    assert runner.invoke(args=["migrate-db"]).exit_code == 0
+    with application.app_context():
+        row = get_db().execute(
+            "SELECT u.username,p.name FROM users u JOIN products p ON p.merchant_id=u.merchant_id"
+        ).fetchone()
+        assert tuple(row) == ("legacy-shop", "舊商品")
 
 
 def models_migrate():

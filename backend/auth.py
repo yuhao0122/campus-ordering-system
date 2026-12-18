@@ -6,13 +6,14 @@ import time
 from collections import deque
 from threading import Lock
 
+import click
 from flask import abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from backend.models import get_db
 
 
-def create_account(username, password, role, name, student_number=""):
+def create_account(username, password, role, name, student_number="", *, existing_merchant_id=None):
     if role == "student":
         username = student_number
         name = student_number
@@ -20,7 +21,7 @@ def create_account(username, password, role, name, student_number=""):
         raise ValueError("帳號請使用 3–32 個英文字母、數字或 . _ -")
     if not 12 <= len(password) <= 128 or not password.strip():
         raise ValueError("密碼請使用 12–128 個字元，不能全為空白。")
-    if role not in ("student", "merchant") or not 1 <= len(name) <= 60:
+    if role not in ("student", "merchant") or (existing_merchant_id is None and not 1 <= len(name) <= 60):
         raise ValueError("請選擇身分並填寫姓名或店名（最多 60 字）。")
     student = role == "student"
     if student and not re.fullmatch(r"[A-Za-z0-9-]{1,32}", student_number):
@@ -32,7 +33,16 @@ def create_account(username, password, role, name, student_number=""):
         with db:
             db.execute("BEGIN IMMEDIATE")
             shop = None
-            if not student:
+            if existing_merchant_id is not None:
+                # Only the local CLI can provision an existing shop. Web registration always creates a new one.
+                store = db.execute(
+                    "SELECT name FROM merchants WHERE id=? AND NOT EXISTS "
+                    "(SELECT 1 FROM users WHERE merchant_id=merchants.id)", (existing_merchant_id,)
+                ).fetchone()
+                if student or store is None:
+                    raise ValueError("找不到該店家，或店家已有帳號。")
+                shop, name = existing_merchant_id, store["name"]
+            elif not student:
                 shop = db.execute("INSERT INTO merchants(name) VALUES (?)", (name,)).lastrowid
             db.execute(
                 "INSERT INTO users(username,password_hash,role,display_name,student_number,merchant_id,owner_token) "
@@ -47,6 +57,30 @@ def create_account(username, password, role, name, student_number=""):
 def install_auth(app):
     attempts = {}
     lock = Lock()
+
+    @app.cli.command("unlinked-merchants")
+    def unlinked_merchants():
+        """List shops that have no login yet."""
+        stores = get_db().execute(
+            "SELECT m.id, m.name FROM merchants m LEFT JOIN users u ON u.merchant_id=m.id "
+            "WHERE u.id IS NULL ORDER BY m.id"
+        ).fetchall()
+        if not stores:
+            click.echo("所有店家皆已綁定帳號。")
+        for store in stores:
+            click.echo(f"{store['id']}  {store['name']}")
+
+    @app.cli.command("link-merchant")
+    @click.argument("merchant_id", type=click.IntRange(1, 2**63 - 1))
+    @click.argument("username")
+    @click.password_option()
+    def link_merchant(merchant_id, username, password):
+        """Create the first login for an existing merchant without changing its orders or products."""
+        try:
+            create_account(username, password, "merchant", "", existing_merchant_id=merchant_id)
+        except ValueError as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(f"店家 {merchant_id} 已綁定帳號 {username}。")
 
     def limited(ip):
         now = time.monotonic()

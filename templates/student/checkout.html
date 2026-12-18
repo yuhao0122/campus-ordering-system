@@ -104,6 +104,8 @@
             <div class="text-secondary">訂單總額：<span class="fw-bold text-primary">NT${{ current_order.total }}</span></div>
             {% if current_order.payment_status == 'paid' %}
               <div class="alert alert-success mb-0 py-2 px-3" role="alert">付款成功，訂單已成立。</div>
+            {% elif not current_order.merchant_linked %}
+              <span class="text-secondary">店家暫停接單，暫時無法付款。</span>
             {% else %}
               <form method="post" action="{{ url_for('mock_payment') }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

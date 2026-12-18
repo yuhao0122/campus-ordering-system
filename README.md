@@ -20,6 +20,15 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -m flask --app app migrate-db
 ```
 
+升級會保留舊商家、商品和訂單。沒有登入帳號的店家會暫停接單，商品會從菜單隱藏，既有未付款訂單也暫停付款。由本機管理者核對店家身分後，用下列指令查詢並建立該店的第一個帳號。請將範例中的 `1` 換成清單中的店家編號，`shop-01` 換成未使用的帳號。依提示輸入兩次 12–128 字元的密碼。
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app app unlinked-merchants
+.\.venv\Scripts\python.exe -m flask --app app link-merchant 1 shop-01
+```
+
+完成後用新帳號登入即可管理原店商品和訂單。已綁定的店家無法重複綁定，網站註冊也不會認領同名店家。
+
 不要直接刪除有需要保留資料的 DB。測試：
 
 ```powershell
@@ -54,5 +63,7 @@ py -m venv .venv
 未設定環境變數 SECRET_KEY 時，每次啟動會產生新金鑰，需重新登入。登入限制為每個程序每 IP 一分鐘 10 次，成功後重設。
 
 商品下架後會從學生菜單隱藏，已加入購物車的下架商品需先移除才能結帳。訂單明細會保存下單時的商品名稱、單價及數量。學生登出後重新登入可找回購物車與訂單。
+
+在連到同一份 SQLite 資料庫的裝置上，同一學生帳號共用購物車。若另一裝置修改內容或商家調整價格，請重新確認結帳頁的商品與金額。相同購物車內容重複送出只會建立一批訂單，重新加購相同商品則可再次結帳。
 
 舊版 Demo 契約（登入與授權以本頁為準）見 `docs/ui-backend-contract.md`；後端整合摘要見 `integration/api-contract.md`。
