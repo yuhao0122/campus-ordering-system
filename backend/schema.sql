@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS merchants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_status TEXT NOT NULL DEFAULT 'open' CHECK (business_status IN ('open','paused','closed')),
     name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -8,6 +9,7 @@ CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     merchant_id INTEGER NOT NULL,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    stock INTEGER CHECK (stock IS NULL OR (typeof(stock)='integer' AND stock>=0)),
     description TEXT,
     price INTEGER NOT NULL CHECK (typeof(price) = 'integer' AND price > 0),
     image_url TEXT,

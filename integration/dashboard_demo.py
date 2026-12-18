@@ -16,6 +16,7 @@ def main():
             init_db()
             create_account("demo-shop", "dashboard-demo-123", "merchant", "儀表板測試店")
             create_account("other-shop", "dashboard-demo-123", "merchant", "其他測試店")
+            create_account("", "dashboard-demo-123", "student", "", "S123")
             db = get_db()
             db.executemany("INSERT INTO products(id,merchant_id,name,price) VALUES (?,?,?,?)", [
                 (1, 1, "雞腿便當", 85), (2, 1, "排骨便當", 90), (3, 2, "紅茶", 25)

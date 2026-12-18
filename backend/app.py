@@ -78,6 +78,7 @@ def create_app(test_config=None):
     app.teardown_appcontext(models.close_db)
 
     install_auth(app)
+    app.jinja_env.globals["business_labels"] = models.BUSINESS_LABELS
 
     @app.cli.command("init-db")
     def init_db_command():
@@ -242,7 +243,18 @@ def create_app(test_config=None):
         except models.DomainError as error:
             flash(str(error), "warning")
             products = []
-        return render_template("merchant/products.html", products=products)
+        return render_template("merchant/products.html", products=products,
+                               business_status=models.business_status(current_merchant_id()))
+
+    @app.post("/merchant/business-status")
+    @merchant_required
+    def change_business_status():
+        try:
+            models.set_business_status(current_merchant_id(), request.form.get("status"))
+            flash("營業狀態已更新。", "success")
+        except models.DomainError as error:
+            flash(str(error), "warning")
+        return redirect(url_for("merchant_products"))
 
     @app.post("/merchant/products")
     @merchant_required
