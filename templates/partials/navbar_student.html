@@ -16,14 +16,18 @@
         <li class="nav-item">
           <a class="nav-link {{ 'active' if request.endpoint == 'checkout' }}" href="{{ url_for('checkout') }}">結帳</a>
         </li>
+        <li class="nav-item">
+          <a class="nav-link {{ 'active' if request.endpoint == 'student_orders' }}" href="{{ url_for('student_orders') }}">我的訂單</a>
+        </li>
       </ul>
 
       <ul class="navbar-nav mb-2 mb-lg-0 align-items-lg-center">
         <li class="nav-item">
-          <span class="navbar-text me-lg-3">學生模式</span>
+          <span class="navbar-text me-lg-3">{{ g.user.display_name }} · 學生</span>
         </li>
         <li class="nav-item">
           <form class="d-inline" method="post" action="{{ url_for('logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button class="btn btn-outline-light btn-sm" type="submit">登出</button>
           </form>
         </li>

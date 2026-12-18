@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}註冊｜校園點餐系統{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-12 col-md-8 col-lg-6">
+    <div class="card shadow-sm p-4">
+      <h1 class="h3">建立帳號</h1>
+      <p class="text-secondary">商家註冊會同時建立新店家。已有店家的使用者請直接登入。</p>
+      <form method="post" class="d-grid gap-3">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>身分
+          <select name="role" class="form-select" id="role">
+            <option value="student">學生</option>
+            <option value="merchant" {% if request.form.role == 'merchant' %}selected{% endif %}>商家</option>
+          </select>
+        </label>
+        <label id="shop-name">商家名稱（商家必填）
+          <input class="form-control" name="display_name" value="{{ request.form.display_name }}" maxlength="60">
+        </label>
+        <label id="number-label">學號（學生必填）
+          <input class="form-control" name="student_number" value="{{ request.form.student_number }}" maxlength="32">
+        </label>
+        <label id="shop-account">商家帳號（3–32 個英數字或 . _ -）
+          <input class="form-control" name="username" value="{{ request.form.username }}" autocomplete="username" minlength="3" maxlength="32">
+        </label>
+        <label>密碼（12–128 個字元）
+          <input class="form-control" type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required>
+        </label>
+        <label>確認密碼
+          <input class="form-control" type="password" name="confirm_password" autocomplete="new-password" required>
+        </label>
+        <button class="btn btn-primary">註冊</button>
+      </form>
+      <a class="text-center mt-3" href="{{ url_for('login') }}">返回登入</a>
+    </div>
+  </div>
+</div>
+<script>
+  const roleField = document.getElementById('role');
+  function showRegistrationFields() {
+    const student = roleField.value === 'student';
+    for (const id of ['shop-name', 'shop-account']) {
+      const label = document.getElementById(id);
+      label.hidden = student;
+      label.querySelector('input').required = !student;
+      label.querySelector('input').disabled = student;
+    }
+    document.getElementById('number-label').hidden = !student;
+    document.querySelector('[name="student_number"]').required = student;
+  }
+  roleField.addEventListener('change', showRegistrationFields);
+  showRegistrationFields();
+</script>
+{% endblock %}

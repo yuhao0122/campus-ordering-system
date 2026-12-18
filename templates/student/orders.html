@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+
+{% block title %}我的訂單｜校園點餐系統{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-4">
+  <div>
+    <h1 class="h3 mb-1">我的訂單</h1>
+    <p class="text-secondary mb-0">訂單進度會自動更新，餐點備妥時會在頁面上方提醒你。</p>
+  </div>
+  <a class="btn btn-outline-primary" href="{{ url_for('menu') }}">前往菜單</a>
+</div>
+
+<section id="live-orders">
+{% if orders %}
+  <div class="d-grid gap-3">
+    {% for order in orders %}
+      <article class="card">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <h2 class="h5 mb-0">訂單 #{{ order.order_id }} · {{ order.merchant_name }}</h2>
+          <span class="small text-secondary">{{ order.created_at }}</span>
+        </div>
+        <div class="card-body">
+          <div class="d-flex flex-wrap gap-3 mb-3">
+            <span>付款狀態
+              {% if order.payment_status == 'paid' %}
+                <span class="badge text-bg-success">已付款</span>
+              {% elif order.payment_status == 'failed' %}
+                <span class="badge text-bg-danger">付款失敗</span>
+              {% else %}
+                <span class="badge text-bg-warning">未付款</span>
+              {% endif %}
+            </span>
+            <span>取餐狀態 <span class="badge text-bg-secondary">{{ order.preparation_label }}</span></span>
+          </div>
+          <ul class="list-group list-group-flush mb-3">
+            {% for item in order['items'] %}
+              <li class="list-group-item d-flex justify-content-between gap-3 px-0">
+                <span>{{ item.name }} × {{ item.quantity }} <small class="text-secondary">（單價 NT${{ item.unit_price }}）</small></span>
+                <span class="text-nowrap">NT${{ item.subtotal }}</span>
+              </li>
+            {% endfor %}
+          </ul>
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <strong>訂單金額 <span class="text-primary">NT${{ order.total }}</span></strong>
+            {% if order.payment_status == 'unpaid' and not order.merchant_linked %}
+              <span class="text-secondary">店家暫停接單，暫時無法付款。</span>
+            {% elif order.payment_status == 'unpaid' %}
+              <form method="post" action="{{ url_for('mock_payment') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="order_id" value="{{ order.order_id }}">
+                <input type="hidden" name="return_to" value="orders">
+                <button class="btn btn-success" type="submit">模擬付款</button>
+              </form>
+            {% endif %}
+          </div>
+        </div>
+      </article>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="card border-0 bg-light">
+    <div class="card-body text-center py-5">
+      <p class="fs-5 mb-2">目前沒有訂單</p>
+      <a class="btn btn-primary" href="{{ url_for('menu') }}">前往菜單</a>
+    </div>
+  </div>
+{% endif %}
+</section>
+{% endblock %}

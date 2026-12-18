@@ -25,6 +25,9 @@
             <th colspan="{{ columns }}" scope="colgroup">
               <span class="text-secondary small">商家</span>
               <span class="ms-1 fw-semibold">{{ group.merchant_name }}</span>
+              {% if group.merchant_linked is false %}
+                <span class="badge text-bg-warning">暫停接單，請先移除此店商品</span>
+              {% endif %}
             </th>
           </tr>
         {% endif %}
@@ -36,6 +39,7 @@
             <td>
               {% if editable %}
                 <form class="d-flex gap-2" method="post" action="{{ url_for('update_cart') }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <input type="hidden" name="product_id" value="{{ item.product_id }}">
                   <input class="form-control form-control-sm quantity-input js-quantity" type="number" name="quantity" value="{{ item.quantity }}" min="1" step="1" required aria-label="{{ item.name }} 數量">
                   <button class="btn btn-sm btn-outline-primary text-nowrap" type="submit">更新</button>
@@ -48,6 +52,7 @@
             {% if editable %}
               <td class="text-end">
                 <form method="post" action="{{ url_for('remove_cart_item') }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <input type="hidden" name="product_id" value="{{ item.product_id }}">
                   <button class="btn btn-sm btn-outline-danger text-nowrap" type="submit">移除</button>
                 </form>
