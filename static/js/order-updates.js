@@ -66,6 +66,8 @@
           const page = new DOMParser().parseFromString(html, 'text/html');
           if (page.getElementById('order-notice')?.dataset.user !== notice.dataset.user) return stop();
           const next = page.getElementById('live-orders');
+          // Keep an in-progress time adjustment intact during polling.
+          if (merchant && panel.contains(document.activeElement) && document.activeElement.name === 'minutes') return;
           panel.replaceChildren(...next.childNodes);
         }
         announce(data.orders);

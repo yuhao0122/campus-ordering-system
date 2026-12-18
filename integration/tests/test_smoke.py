@@ -1,5 +1,7 @@
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -395,10 +397,16 @@ def test_migrate_db_preserves_orders_and_progress_on_rerun(app, client, merchant
     with app.app_context():
         db = get_db()
         # Reproduce the previous multi-merchant schema in the temporary test database.
-        db.execute("ALTER TABLE orders DROP COLUMN preparation_status")
-        products = db.execute("SELECT * FROM products ORDER BY id").fetchall()
+        for column in ("preparation_status", "accepted_at", "prep_minutes", "expires_at", "closed_reason"):
+            db.execute(f"ALTER TABLE orders DROP COLUMN {column}")
+        db.execute("ALTER TABLE merchants DROP COLUMN prep_minutes")
+        db.execute("ALTER TABLE products DROP COLUMN stock")
+        db.execute("ALTER TABLE order_items DROP COLUMN reserved")
+        product_query = "SELECT id,merchant_id,name,description,price,image_url,is_available FROM products ORDER BY id"
+        item_query = "SELECT id,order_id,product_id,product_name,quantity,unit_price FROM order_items ORDER BY id"
+        products = db.execute(product_query).fetchall()
         orders = db.execute("SELECT * FROM orders ORDER BY id").fetchall()
-        items = db.execute("SELECT * FROM order_items ORDER BY id").fetchall()
+        items = db.execute(item_query).fetchall()
 
     runner = app.test_cli_runner()
     result = runner.invoke(args=["migrate-db"])
@@ -406,8 +414,10 @@ def test_migrate_db_preserves_orders_and_progress_on_rerun(app, client, merchant
     assert order_states(app) == [("paid", "pending"), ("unpaid", "pending")]
     with app.app_context():
         db = get_db()
-        assert db.execute("SELECT * FROM products ORDER BY id").fetchall() == products
-        assert db.execute("SELECT * FROM order_items ORDER BY id").fetchall() == items
+        assert db.execute(product_query).fetchall() == products
+        assert db.execute("SELECT COUNT(stock) FROM products").fetchone()[0] == 0
+        assert db.execute("SELECT SUM(reserved) FROM order_items").fetchone()[0] == 0
+        assert db.execute(item_query).fetchall() == items
         assert db.execute(
             "SELECT id, session_token, merchant_id, checkout_batch_id, total_amount, payment_status, created_at "
             "FROM orders ORDER BY id"
@@ -482,3 +492,112 @@ def test_student_orders_all_batches_private_and_payment_returns_to_history(app, 
     assert "目前沒有訂單" in other.get("/orders").get_data(as_text=True)
     assert merchant.get("/orders").status_code == 403
     assert app.test_client().get("/orders").headers["Location"] == "/login"
+
+
+def test_pickup_adjustment_and_delay(app, client, merchant):
+    login_token(client)
+    other = app.test_client()
+    login_token(other, merchant_id=2, role="merchant")
+    first, second = place_orders(app, client, 1, 3)
+    for oid in (first, second):
+        client.post("/payment/mock", data={"order_id": oid})
+    path = f"/merchant/orders/{first}"
+    assert client.post("/merchant/minutes", data={"minutes": 12}).status_code == 403
+    merchant.post("/merchant/minutes", data={"minutes": 25})
+    for bad in ("-1", "", "2.5", "1441"):
+        merchant.post("/merchant/minutes", data={"minutes": bad})
+        merchant.post(path + "/preparation", data={"minutes": bad, "target_status": "preparing"})
+    assert order_states(app)[0] == ("paid", "pending")
+    merchant.post(path + "/preparation", data={"target_status": "preparing"})
+    other.post(f"/merchant/orders/{second}/preparation", data={"minutes": 7, "target_status": "preparing"})
+    other.post(path + "/minutes", data={"minutes": 90})
+    with app.app_context():
+        db = get_db()
+        assert [r[0] for r in db.execute("SELECT prep_minutes FROM orders ORDER BY id")] == [25, 7]
+        db.execute("UPDATE orders SET accepted_at=datetime('now','-10 minutes') WHERE id=?", (first,))
+
+    def snapshot():
+        return next(o for o in client.get("/orders/updates").json["orders"] if o["id"] == first)
+
+    assert not snapshot()["delayed"]
+    merchant.post(path + "/minutes", data={"minutes": 5})
+    assert snapshot()["delayed"]
+    for url in ("/orders", "/checkout"):
+        page = client.get(url).text
+        assert "已延遲" in page and page.count("預估取餐") == 2
+    merchant.post(path + "/preparation", data={"target_status": "ready"})
+    merchant.post(path + "/minutes", data={"minutes": 8})
+    assert snapshot()["eta"] is None and "已延遲" not in client.get("/orders").text
+
+
+def test_last_serving_concurrent_checkout(app):
+    from backend import models
+
+    with app.app_context():
+        get_db().execute("UPDATE products SET stock=1 WHERE id=1")
+    barrier = Barrier(2)
+
+    def checkout(token):
+        with app.app_context():
+            models.add_cart_item(token, 1, 1)
+            key = models.get_cart_summary(token)[2]
+            barrier.wait(timeout=5)
+            try:
+                models.create_orders_from_cart(token, key)
+            except models.DomainError as error:
+                assert "庫存不足" in str(error)
+                return False
+            assert models.create_orders_from_cart(token, key)[1]
+            return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(checkout, ("a", "b"))) == [False, True]
+    with app.app_context():
+        db = get_db()
+        assert db.execute("SELECT stock FROM products WHERE id=1").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM orders").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM cart_items").fetchone()[0] == 1
+
+
+def test_stock_rollback_cancel_expiry_and_restock(app, client, merchant):
+    login_token(client)
+    edit = "/merchant/products/1/edit"
+    fields = {"name": "雞腿便當", "price": 85}
+    for bad in ("-1", "1.5", "a"):
+        assert "庫存必須" in merchant.post(edit, data=dict(fields, stock=bad), follow_redirects=True).text
+    merchant.post(edit, data=dict(fields, stock=1))
+    add(client, 1)
+    add(client, 3)
+    key = checkout_key(client)
+    with app.app_context():
+        get_db().execute("UPDATE products SET stock=0 WHERE id=3")
+    assert "庫存不足" in client.post("/orders/create", data={"idempotency_key": key}, follow_redirects=True).text
+    with app.app_context():
+        db = get_db()
+        assert db.execute("SELECT stock FROM products WHERE id=1").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM checkout_batches").fetchone()[0] == 0
+        db.execute("UPDATE products SET stock=1 WHERE id=3")
+    client.post("/orders/create", data={"idempotency_key": key})
+    assert client.get("/menu").text.count("已售完") == 2
+    assert "庫存不足" in add(client, 1).text
+    merchant.post(edit, data=dict(fields, stock=1, original=1))
+    assert client.get("/menu").text.count("已售完") == 2
+    stranger = app.test_client()
+    login_token(stranger, "student-b")
+    stranger.post("/orders/1/cancel")
+    assert "已取消" not in client.get("/orders").text
+    for _ in range(2):
+        client.post("/orders/1/cancel")
+    with app.app_context():
+        get_db().execute("UPDATE orders SET expires_at=CURRENT_TIMESTAMP WHERE id=2")
+    client.post("/payment/mock", data={"order_id": 2})
+    assert client.get("/orders/updates").json["orders"] == []
+    page = client.get("/orders").text
+    assert "已取消" in page and "已逾期" in page
+    assert client.get("/menu").text.count("剩餘 1 份") == 2
+    merchant.post(edit, data=dict(fields, stock=0))
+    assert "已售完" in client.get("/menu").text
+    merchant.post(edit, data=dict(fields, stock=4))
+    assert "剩餘 4 份" in client.get("/menu").text
+    add(client, 1, 4)
+    assert checkout_key(client)

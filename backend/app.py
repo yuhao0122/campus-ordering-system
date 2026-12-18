@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import secrets
+from datetime import datetime, timezone
 from functools import wraps
 
 import click
@@ -60,6 +61,16 @@ def _positive_int(value):
     return number if str(value).strip() == str(number) and 0 < number <= 2**63 - 1 else None
 
 
+def _number(field, maximum, *, optional=False):
+    value = request.form.get(field, "").strip()
+    if optional and not value:
+        return None
+    if not re.fullmatch(r"[0-9]{1,10}", value) or int(value) > maximum:
+        label = "備餐分鐘數" if field == "minutes" else "庫存"
+        raise models.DomainError(f"{label}必須是 0 到 {maximum} 的整數。")
+    return int(value)
+
+
 def create_app(test_config=None):
     app = Flask(
         __name__,
@@ -77,6 +88,15 @@ def create_app(test_config=None):
     app.teardown_appcontext(models.close_db)
 
     install_auth(app)
+
+    @app.before_request
+    def release_expired_stock():
+        if g.get("user") is not None and request.endpoint not in ("static", "health"):
+            models.expire_orders()
+
+    @app.template_filter("local_time")
+    def local_time(value):
+        return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).astimezone().strftime("%m/%d %H:%M")
 
     @app.cli.command("init-db")
     def init_db_command():
@@ -208,6 +228,18 @@ def create_app(test_config=None):
             flash(str(error), "danger")
         return redirect(url_for(destination))
 
+    @app.post("/orders/<int:order_id>/cancel")
+    @student_required
+    def cancel_order(order_id):
+        if order_id > 2**63 - 1:
+            abort(404)
+        try:
+            models.cancel_unpaid(session["cart_token"], order_id)
+            flash("未付款訂單已取消。", "success")
+        except models.DomainError as error:
+            flash(str(error), "warning")
+        return redirect(url_for("student_orders" if request.form.get("return_to") == "orders" else "checkout"))
+
     def current_merchant_id():
         merchant_id = session.get("merchant_id")
         if merchant_id is None:
@@ -233,7 +265,7 @@ def create_app(test_config=None):
             flash("商品名稱不可空白，價格必須是正整數。", "warning")
         else:
             try:
-                models.create_product(current_merchant_id(), name, price)
+                models.create_product(current_merchant_id(), name, price, _number("stock", 999999999, optional=True))
                 flash("商品新增成功。", "success")
             except models.DomainError as error:
                 flash(str(error), "danger")
@@ -250,7 +282,11 @@ def create_app(test_config=None):
             flash("商品名稱不可空白，價格必須是正整數。", "warning")
         else:
             try:
-                models.update_product(current_merchant_id(), product_id, name, price)
+                stock_fields = {
+                    field: _number(field, 999999999, optional=True)
+                    for field in ("stock", "original") if field in request.form
+                }
+                models.update_product(current_merchant_id(), product_id, name, price, **stock_fields)
                 flash("商品資訊已更新。", "success")
             except models.DomainError as error:
                 flash(str(error), "warning")
@@ -275,7 +311,22 @@ def create_app(test_config=None):
     @app.get("/merchant/orders")
     @merchant_required
     def merchant_orders():
-        return render_template("merchant/orders.html", orders=models.list_orders_by_merchant(current_merchant_id()))
+        shop = current_merchant_id()
+        return render_template("merchant/orders.html", orders=models.list_orders_by_merchant(shop),
+                               default_minutes=models.default_minutes(shop))
+
+    @app.post("/merchant/minutes", defaults={"order_id": None})
+    @app.post("/merchant/orders/<int:order_id>/minutes")
+    @merchant_required
+    def merchant_minutes(order_id):
+        if order_id is not None and order_id > 2**63 - 1:
+            abort(404)
+        try:
+            models.set_minutes(current_merchant_id(), _number("minutes", 1440), order_id)
+            flash("備餐時間已更新。", "success")
+        except models.DomainError as error:
+            flash(str(error), "warning")
+        return redirect(url_for("merchant_orders"))
 
     @app.post("/merchant/orders/<int:order_id>/preparation")
     @merchant_required
@@ -283,7 +334,8 @@ def create_app(test_config=None):
         if order_id > 2**63 - 1:
             abort(404)
         try:
-            models.advance_preparation(current_merchant_id(), order_id, request.form.get("target_status"))
+            minutes = _number("minutes", 1440) if "minutes" in request.form else None
+            models.advance_preparation(current_merchant_id(), order_id, request.form.get("target_status"), minutes)
             flash(f"訂單 {order_id} 的備餐狀態已更新。", "success")
         except models.DomainError as error:
             flash(str(error), "warning")

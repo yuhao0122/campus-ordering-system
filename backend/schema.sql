@@ -1,11 +1,13 @@
 CREATE TABLE IF NOT EXISTS merchants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    prep_minutes INTEGER NOT NULL DEFAULT 15 CHECK (prep_minutes BETWEEN 0 AND 1440),
     name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stock INTEGER CHECK (stock IS NULL OR (typeof(stock)='integer' AND stock >= 0)),
     merchant_id INTEGER NOT NULL,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     description TEXT,
@@ -42,6 +44,10 @@ CREATE TABLE IF NOT EXISTS checkout_batches (
 
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    accepted_at TEXT,
+    prep_minutes INTEGER CHECK (prep_minutes BETWEEN 0 AND 1440),
+    expires_at TEXT,
+    closed_reason TEXT CHECK (closed_reason IN ('cancelled','expired')),
     session_token TEXT NOT NULL,
     merchant_id INTEGER NOT NULL,
     checkout_batch_id INTEGER,
@@ -56,6 +62,7 @@ CREATE TABLE IF NOT EXISTS orders (
 
 CREATE TABLE IF NOT EXISTS order_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reserved INTEGER NOT NULL DEFAULT 0 CHECK (reserved IN (0,1)),
     order_id INTEGER NOT NULL,
     product_id INTEGER,
     product_name TEXT NOT NULL,
