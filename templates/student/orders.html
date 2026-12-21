@@ -23,7 +23,9 @@
         <div class="card-body">
           <div class="d-flex flex-wrap gap-3 mb-3">
             <span>付款狀態
-              {% if order.payment_status == 'paid' %}
+              {% if order.refunded_at %}
+                <span class="badge text-bg-info">已退款</span>
+              {% elif order.payment_status == 'paid' %}
                 <span class="badge text-bg-success">已付款</span>
               {% elif order.payment_status == 'failed' %}
                 <span class="badge text-bg-danger">付款失敗</span>
@@ -33,6 +35,9 @@
             </span>
             <span>取餐狀態 <span class="badge text-bg-secondary">{{ order.preparation_label }}</span></span>
           </div>
+          {% if order.pickup_code %}
+            <p class="alert alert-primary">取餐碼 <strong class="fs-4">{{ order.pickup_code }}</strong></p>
+          {% endif %}
           <ul class="list-group list-group-flush mb-3">
             {% for item in order['items'] %}
               <li class="list-group-item d-flex justify-content-between gap-3 px-0">
@@ -43,7 +48,9 @@
           </ul>
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
             <strong>訂單金額 <span class="text-primary">NT${{ order.total }}</span></strong>
-            {% if order.payment_status == 'unpaid' and not order.merchant_linked %}
+            {% if order.cancelled_at %}
+              <small>已取消 {{ order.cancelled_at }} UTC</small>
+            {% elif order.payment_status == 'unpaid' and not order.merchant_linked %}
               <span class="text-secondary">店家暫停接單，暫時無法付款。</span>
             {% elif order.payment_status == 'unpaid' %}
               <form method="post" action="{{ url_for('mock_payment') }}">
@@ -54,6 +61,16 @@
               </form>
             {% endif %}
           </div>
+          {% if not order.cancelled_at and order.preparation_status == 'pending' and order.payment_status in ('paid','unpaid') %}
+            <details class="mt-3">
+              <summary class="text-danger">取消訂單</summary>
+              <form method="post" action="{{ url_for('cancel_order', order_id=order.order_id) }}" class="mt-2">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <p>確定取消訂單 #{{ order.order_id }}？{% if order.payment_status == 'paid' %}將模擬退款 NT${{ order.total }}。{% endif %}</p>
+                <button class="btn btn-danger" name="confirm" value="yes">確認取消</button>
+              </form>
+            </details>
+          {% endif %}
         </div>
       </article>
     {% endfor %}

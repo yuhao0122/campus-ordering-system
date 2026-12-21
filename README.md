@@ -48,6 +48,9 @@ py -m venv .venv
 | GET | `/orders` | 我的訂單，顯示此學生帳號的所有訂單 |
 | POST | `/orders/create` | `idempotency_key` |
 | POST | `/payment/mock` | `order_id` |
+| POST | `/orders/<id>/cancel` | 學生確認取消自己的待接單訂單，傳入 `confirm=yes` |
+| POST | `/merchant/orders/<id>/cancel` | 商家確認取消本店尚未取餐的訂單，傳入 `confirm=yes`。已付款時模擬全額退款並停用取餐碼。 |
+| POST | `/merchant/orders/<id>/preparation` | 商家傳入 `target_status`，核銷另需 `pickup_code` |
 | GET/POST | `/merchant/products` | 商品列表；新增欄位 `name`, `price` |
 | POST | `/merchant/products/<id>/edit` | 編輯商品，欄位 `name`, `price` |
 | POST | `/merchant/products/<id>/availability` | 上下架商品，欄位 `is_available` 為 0 或 1 |
@@ -63,6 +66,14 @@ py -m venv .venv
 未設定環境變數 SECRET_KEY 時，每次啟動會產生新金鑰，需重新登入。登入限制為每個程序每 IP 一分鐘 10 次，成功後重設。
 
 商品下架後會從學生菜單隱藏，已加入購物車的下架商品需先移除才能結帳。訂單明細會保存下單時的商品名稱、單價及數量。學生登出後重新登入可找回購物車與訂單。
+
+### 取餐與取消
+
+既有資料庫先執行上方 `migrate-db`。升級會為已付款且尚未取餐的訂單補碼，可重複執行。
+
+- 付款後，在「結帳」或「我的訂單」看每筆訂單的六位取餐碼，開頭的 0 也要輸入。商家標記可取餐後，向學生核對並輸入取餐碼。連錯 5 次需等 60 秒，成功後立即失效。
+- 商家接單前，學生可在「我的訂單」展開「取消訂單」並確認。已付款時會同步模擬全額退款。每間店的拆單分別取消。
+- 歷史交易保留原始付款及備餐欄位。查詢時優先以 `order_fulfillment` 的取消與退款時間判斷最終狀態，時間採 UTC。
 
 在連到同一份 SQLite 資料庫的裝置上，同一學生帳號共用購物車。若另一裝置修改內容或商家調整價格，請重新確認結帳頁的商品與金額。相同購物車內容重複送出只會建立一批訂單，重新加購相同商品則可再次結帳。
 

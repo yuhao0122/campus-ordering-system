@@ -103,7 +103,8 @@ def create_app(test_config=None):
 
     @app.get("/orders/updates")
     def order_updates():
-        response = jsonify(user=g.user["id"], orders=models.order_updates(g.user))
+        active, latest = models.order_updates(g.user)
+        response = jsonify(user=g.user["id"], orders=active, latest=latest)
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
@@ -208,6 +209,17 @@ def create_app(test_config=None):
             flash(str(error), "danger")
         return redirect(url_for(destination))
 
+    @app.post("/orders/<int:order_id>/cancel")
+    @student_required
+    def cancel_order(order_id):
+        if order_id > 2**63 - 1 or request.form.get("confirm") != "yes":
+            abort(400)
+        try:
+            flash(models.cancel_order(session["cart_token"], order_id), "success")
+        except models.DomainError as error:
+            flash(str(error), "warning")
+        return redirect(url_for("student_orders"))
+
     def current_merchant_id():
         merchant_id = session.get("merchant_id")
         if merchant_id is None:
@@ -277,13 +289,25 @@ def create_app(test_config=None):
     def merchant_orders():
         return render_template("merchant/orders.html", orders=models.list_orders_by_merchant(current_merchant_id()))
 
+    @app.post("/merchant/orders/<int:order_id>/cancel")
+    @merchant_required
+    def merchant_cancel_order(order_id):
+        if order_id > 2**63 - 1 or request.form.get("confirm") != "yes":
+            abort(400)
+        try:
+            flash(models.cancel_merchant_order(current_merchant_id(), order_id), "success")
+        except models.DomainError as error:
+            flash(str(error), "warning")
+        return redirect(url_for("merchant_orders"))
+
     @app.post("/merchant/orders/<int:order_id>/preparation")
     @merchant_required
     def merchant_update_preparation(order_id):
         if order_id > 2**63 - 1:
             abort(404)
         try:
-            models.advance_preparation(current_merchant_id(), order_id, request.form.get("target_status"))
+            models.advance_preparation(current_merchant_id(), order_id, request.form.get("target_status"),
+                                       request.form.get("pickup_code", "").strip())
             flash(f"訂單 {order_id} 的備餐狀態已更新。", "success")
         except models.DomainError as error:
             flash(str(error), "warning")

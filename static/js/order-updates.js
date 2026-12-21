@@ -58,7 +58,7 @@
     try {
       const data = await (await get(notice.dataset.url)).json();
       if (String(data.user) !== notice.dataset.user) return stop();
-      const version = JSON.stringify(data.orders);
+      const version = JSON.stringify([data.latest, data.orders]);
       if (previous !== version) {
         if (panel) {
           // Reuse server-rendered forms, leaving cart, navigation and inputs intact.
@@ -66,7 +66,14 @@
           const page = new DOMParser().parseFromString(html, 'text/html');
           if (page.getElementById('order-notice')?.dataset.user !== notice.dataset.user) return stop();
           const next = page.getElementById('live-orders');
+          for (const input of panel.querySelectorAll('[name="pickup_code"]')) {
+            const replacement = next.querySelector('form[action="' + input.form.getAttribute('action') + '"] [name="pickup_code"]');
+            if (replacement) replacement.value = input.value;
+          }
+          const active = document.activeElement;
+          const focusAction = active.name === 'pickup_code' && active.form.getAttribute('action');
           panel.replaceChildren(...next.childNodes);
+          if (focusAction) panel.querySelector('form[action="' + focusAction + '"] [name="pickup_code"]')?.focus({preventScroll: true});
         }
         announce(data.orders);
         previous = version;

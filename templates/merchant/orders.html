@@ -41,7 +41,9 @@
             </td>
             <td>NT${{ order.total }}</td>
             <td>
-              {% if order.payment_status == 'paid' %}
+              {% if order.refunded_at %}
+                <span class="badge text-bg-info">已退款</span>
+              {% elif order.payment_status == 'paid' %}
                 <span class="badge text-bg-success">已付款</span>
               {% else %}
                 <span class="badge text-bg-warning">未付款</span>
@@ -54,18 +56,35 @@
             </td>
             <td>{{ order.created_at }}</td>
             <td class="text-nowrap">
-              {% if order.payment_status != 'paid' %}
+              {% if order.cancelled_at %}
+                <small>已取消 {{ order.cancelled_at }} UTC</small>
+              {% elif order.payment_status != 'paid' %}
                 <span class="small text-secondary">等待付款</span>
               {% elif order.next_preparation_status %}
                 <form method="post" action="{{ url_for('merchant_update_preparation', order_id=order.order_id) }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <input type="hidden" name="target_status" value="{{ order.next_preparation_status }}">
+                  {% if order.next_preparation_status == 'picked_up' %}
+                    <input class="form-control form-control-sm mb-1" name="pickup_code" inputmode="numeric"
+                           aria-label="訂單 {{ order.order_id }} 取餐碼" placeholder="六位取餐碼" autocomplete="off"
+                           required maxlength="6" pattern="[0-9]{6}">
+                  {% endif %}
                   <button class="btn btn-sm btn-primary" type="submit">
                     {{ actions[order.next_preparation_status] }}
                   </button>
                 </form>
               {% else %}
                 <span class="small text-secondary">已完成</span>
+              {% endif %}
+              {% if not order.cancelled_at and order.preparation_status != 'picked_up' and order.payment_status in ('paid','unpaid') %}
+                <details class="mt-2">
+                  <summary class="small text-danger">取消訂單</summary>
+                  <form method="post" action="{{ url_for('merchant_cancel_order', order_id=order.order_id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <p class="small mb-1">確定取消 #{{ order.order_id }}？<br>若已付款將模擬全額退款。</p>
+                    <button class="btn btn-sm btn-danger" name="confirm" value="yes">確認取消</button>
+                  </form>
+                </details>
               {% endif %}
             </td>
           </tr>
