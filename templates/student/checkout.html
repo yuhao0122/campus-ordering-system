@@ -79,7 +79,9 @@
               {% endif %}
             </div>
             <div class="d-flex flex-wrap gap-2">
-              {% if current_order.payment_status == 'paid' %}
+              {% if current_order.refunded_at %}
+                <span class="badge text-bg-info">已退款</span>
+              {% elif current_order.payment_status == 'paid' %}
                 <span class="badge text-bg-success">已付款</span>
               {% else %}
                 <span class="badge text-bg-warning">未付款</span>
@@ -106,9 +108,9 @@
             <div class="text-secondary">訂單總額：<span class="fw-bold text-primary">NT${{ current_order.total }}</span></div>
             {{ cancel(current_order, "checkout") }}
             {% if current_order.closed_reason %}
-              <span class="text-secondary">訂單已關閉</span>
+              <small>訂單已關閉{% if current_order.cancelled_at %} · {{ current_order.cancelled_at|local_time }}{% endif %}</small>
             {% elif current_order.payment_status == 'paid' %}
-              <div class="alert alert-success mb-0 py-2 px-3" role="alert">付款成功，訂單已成立。</div>
+              <div class="alert alert-success mb-0 py-2 px-3" role="alert">付款成功，訂單已成立。{% if current_order.pickup_code %}取餐碼 <strong>{{ current_order.pickup_code }}</strong>{% endif %}</div>
             {% elif not current_order.merchant_linked %}
               <span class="text-secondary">店家暫停接單，暫時無法付款。</span>
             {% else %}

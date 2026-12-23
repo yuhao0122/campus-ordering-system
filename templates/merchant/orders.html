@@ -51,7 +51,9 @@
             </td>
             <td>NT${{ order.total }}</td>
             <td>
-              {% if order.payment_status == 'paid' %}
+              {% if order.refunded_at %}
+                <span class="badge text-bg-info">已退款</span>
+              {% elif order.payment_status == 'paid' %}
                 <span class="badge text-bg-success">已付款</span>
               {% else %}
                 <span class="badge text-bg-warning">未付款</span>
@@ -66,7 +68,7 @@
             <td class="text-nowrap">
               {{ pickup(order) }}
               {% if order.closed_reason %}
-                <span class="small text-secondary">訂單已關閉</span>
+                <span class="small text-secondary">訂單已關閉{% if order.cancelled_at %} · {{ order.cancelled_at|local_time }}{% endif %}</span>
               {% elif order.payment_status != 'paid' %}
                 <span class="small text-secondary">等待付款</span>
               {% elif order.next_preparation_status %}
@@ -81,6 +83,11 @@
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <input type="hidden" name="target_status" value="{{ order.next_preparation_status }}">
                   {% if order.preparation_status == 'pending' %}{{ minutes(default_minutes) }}{% endif %}
+                  {% if order.next_preparation_status == 'picked_up' %}
+                    <input class="form-control form-control-sm mb-1" name="pickup_code" inputmode="numeric"
+                           aria-label="訂單 {{ order.order_id }} 取餐碼" placeholder="六位取餐碼" autocomplete="off"
+                           required maxlength="6" pattern="[0-9]{6}">
+                  {% endif %}
                   <button class="btn btn-sm btn-primary" type="submit">
                     {{ actions[order.next_preparation_status] }}
                   </button>
@@ -88,6 +95,7 @@
               {% else %}
                 <span class="small text-secondary">已完成</span>
               {% endif %}
+              {{ cancel(order, "merchant") }}
             </td>
           </tr>
         {% endfor %}

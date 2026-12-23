@@ -301,6 +301,130 @@ def test_preparation_rejects_skips_and_invalid_status(app, client, merchant, tar
     assert order_states(app) == [("paid", "pending")]
 
 
+@pytest.mark.parametrize("paid", [True, False])
+def test_cancel_preserves_history_and_blocks_actions(app, client, merchant, paid):
+    login_token(client)
+    order_id, = place_orders(app, client, 1)
+    url = f"/orders/{order_id}/cancel"
+    if paid:
+        client.post("/payment/mock", data={"order_id": order_id})
+    other = app.test_client()
+    login_token(other, "student-b")
+    other.post(url, data={"confirm": "yes"})
+    assert client.post(url).status_code == 400
+    assert len(client.get("/orders/updates").json["orders"]) == 1
+    for _ in range(2):
+        client.post(url, data={"confirm": "yes"})
+    client.post("/payment/mock", data={"order_id": order_id})
+    merchant.post(f"/merchant/orders/{order_id}/preparation", data={"target_status": "preparing"})
+    assert order_states(app) == [("paid" if paid else "unpaid", "pending")]
+    for page in (client.get("/orders"), client.get("/checkout"), merchant.get("/merchant/orders")):
+        assert "已取消" in page.text and "雞腿便當" in page.text
+        assert ("已退款" in page.text) == paid
+    assert merchant.get("/orders/updates").json["orders"] == []
+    assert pickup(app, order_id) is None
+
+
+def test_merchant_cancellation(app, client, merchant):
+    login_token(client)
+    for stage in ("unpaid", "pending", "preparing", "ready", "picked_up"):
+        oid, other = place_orders(app, client, 1, 3)
+        url = f"/merchant/orders/{oid}/cancel"
+        assert client.post(url, data={"confirm": "yes"}).status_code == 403
+        assert merchant.post(url).status_code == 400
+        merchant.post(f"/merchant/orders/{other}/cancel", data={"confirm": "yes"})
+        if stage != "unpaid":
+            client.post("/payment/mock", data={"order_id": oid})
+        for status in ("preparing", "ready", "picked_up"):
+            if stage in ("unpaid", "pending"):
+                break
+            merchant.post(f"/merchant/orders/{oid}/preparation",
+                          data={"target_status": status, "pickup_code": pickup(app, oid)})
+            if stage == status:
+                break
+        for _ in range(2):
+            merchant.post(url, data={"confirm": "yes"})
+        active = stage in ("preparing", "ready")
+        assert bool(pickup(app, oid)) == active
+        page = client.get("/checkout").text
+        assert ("商家已取消訂單" in page) == (stage in ("unpaid", "pending"))
+        assert ("已退款" in page) == (stage == "pending")
+        assert other in [r["id"] for r in client.get("/orders/updates").json["orders"]]
+        assert (oid in [r["id"] for r in merchant.get("/orders/updates").json["orders"]]) == active
+    assert client.get("/orders").text.count("商家已取消訂單") == 2
+
+
+def test_pickup_protection(app, client, merchant):
+    login_token(client)
+    order_id, = place_orders(app, client, 1)
+    assert "取餐碼" not in client.get("/orders").text
+    client.post("/payment/mock", data={"order_id": order_id})
+    code = pickup(app, order_id)
+    assert len(code) == 6 and code.isdigit()
+    assert code in client.get("/orders").text and code in client.get("/checkout").text
+    assert code not in merchant.get("/merchant/orders").text
+    url = f"/merchant/orders/{order_id}/preparation"
+    for status in ("preparing", "ready"):
+        merchant.post(url, data={"target_status": status})
+        client.post(f"/orders/{order_id}/cancel", data={"confirm": "yes"})
+    other = app.test_client()
+    login_token(other, merchant_id=2, role="merchant")
+    data = {"target_status": "picked_up", "pickup_code": code}
+    other.post(url, data=data)
+    for _ in range(5):
+        merchant.post(url, data={**data, "pickup_code": "wrong"})
+    merchant.post(url, data=data)
+    assert order_states(app) == [("paid", "ready")]
+    with app.app_context():
+        get_db().execute("UPDATE order_fulfillment SET retry_at=0")
+    merchant.post(url, data=data)
+    assert pickup(app, order_id) is None
+    assert order_states(app) == [("paid", "picked_up")]
+
+
+def test_competing_fulfillment_actions(app, client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from backend import models
+
+    login_token(client)
+    first, second = place_orders(app, client, 1, 3)
+    for oid in (first, second):
+        client.post("/payment/mock", data={"order_id": oid})
+    with client.session_transaction() as state:
+        token = state["cart_token"]
+
+    def race(a, b):
+        gate = Barrier(2)
+        def run(fn):
+            with app.app_context():
+                gate.wait(timeout=5)
+                try:
+                    fn()
+                    return True
+                except models.DomainError:
+                    return False
+        with ThreadPoolExecutor(2) as pool:
+            assert sum(pool.map(run, (a, b))) == 1
+
+    race(lambda: models.cancel_order(token, first),
+         lambda: models.advance_preparation(1, first, "preparing"))
+    with app.app_context():
+        models.advance_preparation(2, second, "preparing")
+        models.advance_preparation(2, second, "ready")
+    code = pickup(app, second)
+    def collect():
+        models.redeem(2, second, code)
+    race(collect, collect)
+    with app.app_context():
+        assert get_db().execute("SELECT picked_up_at FROM order_fulfillment WHERE order_id=?", (second,)).fetchone()[0]
+
+
+def pickup(app, order_id):
+    with app.app_context():
+        return get_db().execute("SELECT pickup_code FROM order_fulfillment WHERE order_id=?", (order_id,)).fetchone()[0]
+
+
 def test_preparation_progress_and_replays_are_visible_to_student(app, client, merchant):
     login_token(client)
     order_id, = place_orders(app, client, 1)
@@ -311,7 +435,7 @@ def test_preparation_progress_and_replays_are_visible_to_student(app, client, me
         page = merchant.get("/merchant/orders").get_data(as_text=True)
         assert f'action="{url}"' in page and f'name="target_status" value="{target}"' in page
         for _ in range(2):
-            response = merchant.post(url, data={"target_status": target})
+            response = merchant.post(url, data={"target_status": target, "pickup_code": pickup(app, order_id) or ""})
             assert response.headers["Location"] == "/merchant/orders"
             assert order_states(app) == [("paid", target)]
             checkout = client.get("/checkout").get_data(as_text=True)
@@ -342,7 +466,7 @@ def test_log_only_actual_order_changes(app, client, merchant, caplog):
         client.post("/orders/create", data={"idempotency_key": key})
         client.post("/payment/mock", data={"order_id": 1})
     for status in ("preparing", "preparing", "ready", "picked_up"):
-        merchant.post("/merchant/orders/1/preparation", data={"target_status": status})
+        merchant.post("/merchant/orders/1/preparation", data={"target_status": status, "pickup_code": pickup(app, 1)})
     events = [msg for msg in caplog.messages if msg.startswith("[訂單 #1]")]
     assert [msg.split("｜")[0] for msg in events] == [
         "[訂單 #1] " + action for action in ("已建立", "模擬付款成功", "備餐中", "可取餐", "已取餐")
@@ -364,7 +488,7 @@ def test_live_updates_are_private_and_follow_pickup(app, client, merchant):
     client.post("/payment/mock", data={"order_id": first})
     assert merchant.get(path).json["orders"][0]["payment_status"] == "paid"
     for status in ("preparing", "ready", "picked_up"):
-        merchant.post(f"/merchant/orders/{first}/preparation", data={"target_status": status})
+        merchant.post(f"/merchant/orders/{first}/preparation", data={"target_status": status, "pickup_code": pickup(app, 1)})
         states = {row["id"]: row["preparation_status"] for row in client.get(path).json["orders"]}
         assert states[second] == "pending"
         assert states.get(first) == (None if status == "picked_up" else status)
@@ -584,10 +708,10 @@ def test_stock_rollback_cancel_expiry_and_restock(app, client, merchant):
     assert client.get("/menu").text.count("已售完") == 2
     stranger = app.test_client()
     login_token(stranger, "student-b")
-    stranger.post("/orders/1/cancel")
+    stranger.post("/orders/1/cancel", data={"confirm": "yes"})
     assert "已取消" not in client.get("/orders").text
     for _ in range(2):
-        client.post("/orders/1/cancel")
+        client.post("/orders/1/cancel", data={"confirm": "yes"})
     with app.app_context():
         get_db().execute("UPDATE orders SET expires_at=CURRENT_TIMESTAMP WHERE id=2")
     client.post("/payment/mock", data={"order_id": 2})
@@ -601,3 +725,104 @@ def test_stock_rollback_cancel_expiry_and_restock(app, client, merchant):
     assert "剩餘 4 份" in client.get("/menu").text
     add(client, 1, 4)
     assert checkout_key(client)
+
+
+@pytest.mark.parametrize("actor", ["student", "merchant"])
+def test_refund_returns_only_cancelled_shop_stock_once(app, client, merchant, actor):
+    login_token(client)
+    with app.app_context():
+        get_db().execute("UPDATE products SET stock=1 WHERE id IN (1,3)")
+    first, second = place_orders(app, client, 1, 3)
+    for oid in (first, second):
+        client.post("/payment/mock", data={"order_id": oid})
+    second_code = pickup(app, second)
+    assert second_code
+    browser, prefix = (merchant, "/merchant") if actor == "merchant" else (client, "")
+    for _ in range(2):
+        browser.post(f"{prefix}/orders/{first}/cancel", data={"confirm": "yes"})
+    client.post("/payment/mock", data={"order_id": first})
+    assert pickup(app, first) is None
+    assert pickup(app, second) == second_code
+    with app.app_context():
+        db = get_db()
+        assert [r[0] for r in db.execute("SELECT stock FROM products WHERE id IN (1,3) ORDER BY id")] == [1, 0]
+        row = db.execute("SELECT * FROM order_fulfillment WHERE order_id=?", (first,)).fetchone()
+        assert row["cancelled_by"] == actor and row["refunded_at"] and row["cancelled_at"]
+        assert db.execute("SELECT closed_reason FROM orders WHERE id=?", (first,)).fetchone()[0] == "cancelled"
+
+
+def test_upgrade_main_preserves_eta_and_prevents_repayment(app, client, merchant):
+    login_token(client)
+    with app.app_context():
+        get_db().execute("UPDATE products SET stock=4 WHERE id=1")
+    active, = place_orders(app, client, 1)
+    cancelled, expired = place_orders(app, client, 2, 3)
+    client.post("/payment/mock", data={"order_id": active})
+    merchant.post(f"/merchant/orders/{active}/preparation", data={"target_status": "preparing", "minutes": 26})
+    with app.app_context():
+        db = get_db()
+        db.execute("DROP TABLE order_fulfillment")
+        db.execute("UPDATE orders SET closed_reason='cancelled' WHERE id=?", (cancelled,))
+        db.execute("UPDATE orders SET closed_reason='expired' WHERE id=?", (expired,))
+        assert init_db()
+        code = db.execute("SELECT pickup_code FROM order_fulfillment WHERE order_id=?", (active,)).fetchone()[0]
+        assert code and not init_db()
+        assert db.execute("SELECT stock FROM products WHERE id=1").fetchone()[0] == 3
+        assert db.execute("SELECT prep_minutes FROM orders WHERE id=?", (active,)).fetchone()[0] == 26
+    for oid in (cancelled, expired):
+        client.post("/payment/mock", data={"order_id": oid})
+    with app.app_context():
+        # Previously closed main orders must never gain a fulfillment record.
+        assert [r[0] for r in get_db().execute("SELECT order_id FROM order_fulfillment")] == [active]
+    assert order_states(app) == [("paid", "preparing"), ("unpaid", "pending"), ("unpaid", "pending")]
+    assert pickup(app, active) == code
+    assert "預估取餐" in client.get("/orders").text
+
+
+def test_upgrade_pr_cancellation_is_not_reopened(app, client):
+    login_token(client)
+    oid, = place_orders(app, client, 1)
+    client.post("/payment/mock", data={"order_id": oid})
+    client.post(f"/orders/{oid}/cancel", data={"confirm": "yes"})
+    with app.app_context():
+        db = get_db()
+        db.execute("ALTER TABLE orders DROP COLUMN closed_reason")
+        assert init_db()
+        assert not init_db()
+        assert db.execute("SELECT closed_reason FROM orders").fetchone()[0] == "cancelled"
+    assert "已退款" in client.get("/orders").text
+    assert not client.get("/orders/updates").json["orders"]
+    assert not pickup(app, oid)
+
+
+def test_payment_cancellation_and_expiry_race(app, client):
+    from backend import models
+
+    login_token(client)
+    with app.app_context():
+        get_db().execute("UPDATE products SET stock=1 WHERE id=1")
+    oid, = place_orders(app, client, 1)
+    with client.session_transaction() as state:
+        token = state["cart_token"]
+    with app.app_context():
+        get_db().execute("UPDATE orders SET expires_at=CURRENT_TIMESTAMP")
+    gate = Barrier(3)
+
+    def compete(action):
+        with app.app_context():
+            gate.wait(timeout=5)
+            try:
+                action()
+            except models.DomainError:
+                return False
+            return True
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(compete, [lambda: models.pay_order(token, oid),
+                                          lambda: models.cancel_order(token, oid), models.expire_orders]))
+    assert results == [False, False, True]
+    with app.app_context():
+        db = get_db()
+        assert tuple(db.execute("SELECT closed_reason,payment_status FROM orders").fetchone()) == ("expired", "unpaid")
+        assert db.execute("SELECT stock FROM products WHERE id=1").fetchone()[0] == 1
+        assert not db.execute("SELECT 1 FROM order_fulfillment").fetchone()

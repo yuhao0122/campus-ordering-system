@@ -58,7 +58,7 @@
     try {
       const data = await (await get(notice.dataset.url)).json();
       if (String(data.user) !== notice.dataset.user) return stop();
-      const version = JSON.stringify(data.orders);
+      const version = JSON.stringify([data.latest, data.orders]);
       if (previous !== version) {
         if (panel) {
           // Reuse server-rendered forms, leaving cart, navigation and inputs intact.
@@ -66,9 +66,20 @@
           const page = new DOMParser().parseFromString(html, 'text/html');
           if (page.getElementById('order-notice')?.dataset.user !== notice.dataset.user) return stop();
           const next = page.getElementById('live-orders');
-          // Keep an in-progress time adjustment intact during polling.
-          if (merchant && panel.contains(document.activeElement) && document.activeElement.name === 'minutes') return;
+          // Restore only the same order and field if the action is still available.
+          let focus;
+          for (const input of panel.querySelectorAll('[name="minutes"], [name="pickup_code"]')) {
+            const replacement = next.querySelector(
+              `form[action="${input.form.getAttribute('action')}"] [name="${input.name}"]`
+            );
+            if (!replacement) continue;
+            if (input.value !== input.defaultValue || input === document.activeElement) {
+              replacement.value = input.value;
+            }
+            if (input === document.activeElement) focus = replacement;
+          }
           panel.replaceChildren(...next.childNodes);
+          focus?.focus({preventScroll: true});
         }
         announce(data.orders);
         previous = version;

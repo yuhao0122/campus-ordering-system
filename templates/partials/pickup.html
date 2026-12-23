@@ -7,12 +7,23 @@
 {% endmacro %}
 
 {% macro cancel(order, destination) %}
-  {% if not order.closed_reason and order.payment_status == 'unpaid' %}
-    <form method="post" action="{{ url_for('cancel_order', order_id=order.order_id) }}">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="return_to" value="{{ destination }}">
-      {% if order.expires_at %}<small>付款期限 {{ order.expires_at|local_time }}</small>{% endif %}
-      <button class="btn btn-sm btn-outline-danger" type="submit">取消訂單</button>
-    </form>
+  {% if not order.closed_reason and order.preparation_status == 'pending' and order.payment_status in ('paid', 'unpaid') %}
+    <div>
+      {% if order.payment_status == 'unpaid' and order.expires_at %}
+        <small>付款期限 {{ order.expires_at|local_time }}</small>
+      {% endif %}
+      <details class="mt-1">
+        <summary class="small text-danger">取消訂單</summary>
+        {% set endpoint = 'merchant_cancel_order' if destination == 'merchant' else 'cancel_order' %}
+        <form method="post" action="{{ url_for(endpoint, order_id=order.order_id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="return_to" value="{{ destination }}">
+          <p class="small mb-1">確定取消訂單 #{{ order.order_id }}？
+            {% if order.payment_status == 'paid' %}<br>將模擬退款 NT${{ order.total }}。{% endif %}
+          </p>
+          <button class="btn btn-sm btn-danger" name="confirm" value="yes">確認取消</button>
+        </form>
+      </details>
+    </div>
   {% endif %}
 {% endmacro %}
