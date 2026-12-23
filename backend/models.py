@@ -359,6 +359,48 @@ def get_cart_summary(session_token):
     return list(groups.values()), total, _checkout_key(rows) if rows else None
 
 
+def _validate_checkout(rows, idempotency_key):
+    if not rows:
+        raise DomainError("購物車是空的，無法建立訂單。")
+    blocked = {}
+    for row in rows:
+        status = row["business_status"] if row["merchant_user_id"] else "paused"
+        if status != "open":
+            blocked[row["merchant_name"]] = BUSINESS_LABELS[status]
+    if blocked:
+        names = "、".join(f"{name}（{label}）" for name, label in blocked.items())
+        raise DomainError(f"無法接單：{names}。請移除相關商品或稍後再試。")
+    if any(not row["is_available"] for row in rows):
+        raise DomainError("購物車內有商品已下架，請移除後再結帳。")
+    if idempotency_key != _checkout_key(rows):
+        raise DomainError("購物車或商品已變更，請重新確認後再送出訂單。")
+
+
+def _reserve_and_record_item(db, order_id, item):
+    stock = item["stock"]
+    if stock is not None:
+        if stock < item["quantity"]:
+            raise DomainError(f"{item['name']} 庫存不足，剩餘 {stock} 份。")
+        db.execute("UPDATE products SET stock=stock-? WHERE id=?", (item["quantity"], item["product_id"]))
+    db.execute(
+        "INSERT INTO order_items(order_id,product_id,product_name,quantity,unit_price,reserved) "
+        "VALUES (?,?,?,?,?,?)",
+        (order_id, item["product_id"], item["name"], item["quantity"], item["unit_price"], stock is not None),
+    )
+
+
+def _create_merchant_order(db, session_token, batch_id, merchant_id, items):
+    total = sum(item["unit_price"] * item["quantity"] for item in items)
+    order_id = db.execute(
+        "INSERT INTO orders(session_token,merchant_id,checkout_batch_id,total_amount,expires_at) "
+        "VALUES (?,?,?,?,datetime('now','+15 minutes'))",
+        (session_token, merchant_id, batch_id, total),
+    ).lastrowid
+    for item in items:
+        _reserve_and_record_item(db, order_id, item)
+    return order_id, merchant_id, total
+
+
 def create_orders_from_cart(session_token, idempotency_key):
     db = get_db()
     try:
@@ -368,44 +410,14 @@ def create_orders_from_cart(session_token, idempotency_key):
             db.commit()
             return batch["id"], True
         rows = _cart_rows(session_token)
-        if not rows:
-            raise DomainError("購物車是空的，無法建立訂單。")
-        blocked = {}
-        for row in rows:
-            status = row["business_status"] if row["merchant_user_id"] else "paused"
-            if status != "open":
-                blocked[row["merchant_name"]] = BUSINESS_LABELS[status]
-        if blocked:
-            names = "、".join(f"{name}（{label}）" for name, label in blocked.items())
-            raise DomainError(f"無法接單：{names}。請移除相關商品或稍後再試。")
-        if any(not row["is_available"] for row in rows):
-            raise DomainError("購物車內有商品已下架，請移除後再結帳。")
-        if idempotency_key != _checkout_key(rows):
-            raise DomainError("購物車或商品已變更，請重新確認後再送出訂單。")
+        _validate_checkout(rows, idempotency_key)
         batch_id = db.execute("INSERT INTO checkout_batches(session_token,idempotency_key) VALUES (?,?)", (session_token,idempotency_key)).lastrowid
         groups = OrderedDict()
         for row in rows:
             groups.setdefault(row["merchant_id"], []).append(row)
         created = []
         for merchant_id, items in groups.items():
-            total = sum(item["unit_price"] * item["quantity"] for item in items)
-            order_id = db.execute(
-                "INSERT INTO orders(session_token,merchant_id,checkout_batch_id,total_amount,expires_at) "
-                "VALUES (?,?,?,?,datetime('now','+15 minutes'))",
-                (session_token, merchant_id, batch_id, total),
-            ).lastrowid
-            created.append((order_id, merchant_id, total))
-            for item in items:
-                stock = item["stock"]
-                if stock is not None:
-                    if stock < item["quantity"]:
-                        raise DomainError(f"{item['name']} 庫存不足，剩餘 {stock} 份。")
-                    db.execute("UPDATE products SET stock=stock-? WHERE id=?", (item["quantity"], item["product_id"]))
-                db.execute(
-                    "INSERT INTO order_items(order_id,product_id,product_name,quantity,unit_price,reserved) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (order_id, item["product_id"], item["name"], item["quantity"], item["unit_price"], stock is not None),
-                )
+            created.append(_create_merchant_order(db, session_token, batch_id, merchant_id, items))
         db.execute("DELETE FROM cart_items WHERE cart_id=?", (rows[0]["cart_id"],))
         db.commit()
         for order_id, merchant_id, total in created:
