@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS merchants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_status TEXT NOT NULL DEFAULT 'open' CHECK (business_status IN ('open','paused','closed')),
     prep_minutes INTEGER NOT NULL DEFAULT 15 CHECK (prep_minutes BETWEEN 0 AND 1440),
     name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP

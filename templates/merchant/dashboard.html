@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}營運儀表板｜校園點餐系統{% endblock %}
+{% block content %}
+<header class="mb-4">
+  <h1 class="h3 mb-1">營運儀表板</h1>
+  <p class="text-secondary mb-0">掌握本店營收、訂單進度與熱銷商品。</p>
+</header>
+<form method="get" class="card card-body mb-4">
+  <div class="row g-3 align-items-end">
+    <div class="col-12 col-md">
+      <label for="period" class="form-label">日期範圍</label>
+      <select id="period" name="period" class="form-select">
+        {% for value, label in [('today','今日'),('week','近七日'),('month','近三十日'),('custom','自訂日期')] %}
+          <option value="{{ value }}" {{ 'selected' if period == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-6 col-md">
+      <label for="start" class="form-label">開始日期</label>
+      <input id="start" name="start" type="date" class="form-control" value="{{ start_text }}">
+    </div>
+    <div class="col-6 col-md">
+      <label for="end" class="form-label">結束日期</label>
+      <input id="end" name="end" type="date" class="form-control" value="{{ end_text }}">
+    </div>
+    <div class="col-12 col-md-auto"><button class="btn btn-primary w-100" type="submit">查詢</button></div>
+  </div>
+  <div class="form-text">自訂範圍時使用開始與結束日期，日期以台灣時間計算。</div>
+</form>
+{% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+{% if report %}
+<p class="text-secondary">{{ start_text }} 至 {{ end_text }} · 營收與熱銷統計僅含已付款、未取消及未退款訂單。</p>
+<section class="row g-3 mb-4" aria-label="營收摘要">
+  {% for label, value in [('營業額','NT$%.0f'|format(report.revenue)),('訂單數',report.count),('平均客單價','NT$%.2f'|format(report.average))] %}
+  <div class="col-12 col-sm-4">
+    <div class="card h-100"><div class="card-body">
+      <div class="text-secondary">{{ label }}</div><div class="fs-3 fw-semibold">{{ value }}</div>
+    </div></div>
+  </div>
+  {% endfor %}
+</section>
+<section class="card mb-4">
+  <div class="card-body">
+    <h2 class="h5">訂單進度</h2>
+    <div class="row g-2">
+      {% for key, label in [('pending','待接單'),('preparing','備餐中'),('ready','可取餐'),('picked_up','已取餐'),('cancelled','已取消')] %}
+      <div class="col"><div class="bg-light rounded p-3 h-100">
+        <div class="text-secondary text-nowrap">{{ label }}</div><strong class="fs-4">{{ report.progress[key] }}</strong>
+      </div></div>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+<section class="card mb-4">
+  <div class="card-body">
+    <h2 class="h5">每日營業額趨勢</h2>
+    {% if report.maximum %}
+    <svg viewBox="0 0 900 205" class="w-100" role="img" aria-label="每日營業額趨勢，最高 NT${{ report.maximum }}">
+      <line x1="20" y1="180" x2="880" y2="180" stroke="#adb5bd"/>
+      <polyline points="{% for point in report.chart %}{{ point.x }},{{ point.y }} {% endfor %}" fill="none" stroke="#0d6efd" stroke-width="3" stroke-linejoin="round"/>
+      {% for point in report.chart if point.value %}
+      <circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="#0d6efd"><title>{{ point.day }} · NT${{ point.value }}</title></circle>
+      {% endfor %}
+    </svg>
+    <div class="d-flex justify-content-between small text-secondary">
+      <span>{{ start_text }}</span><span>最高 NT${{ report.maximum }}</span><span>{{ end_text }}</span>
+    </div>
+    {% else %}
+    <p class="text-secondary mb-0">此期間沒有營業額資料。</p>
+    {% endif %}
+  </div>
+</section>
+<section class="card">
+  <div class="card-body">
+    <h2 class="h5">熱銷商品數量排行</h2>
+    {% if report.products %}
+    <div class="table-responsive"><table class="table align-middle mb-0">
+      <thead><tr><th scope="col">排名</th><th scope="col">商品</th><th scope="col">售出數量</th></tr></thead>
+      <tbody>{% for product in report.products %}
+        <tr><td>{{ loop.index }}</td><td>{{ product.name }}</td><td>{{ product.quantity }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="text-secondary mb-0">此期間沒有熱銷商品資料。</p>{% endif %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}
