@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/pickup.html" import pickup, cancel with context %}
 {% from "partials/order_summary.html" import order_summary %}
 
 {% block title %}結帳｜校園點餐系統{% endblock %}
@@ -26,7 +27,7 @@
 </div>
 
 <div class="alert alert-warning" role="alert">
-  本頁為<strong>模擬付款／測試流程</strong>，不會進行真實扣款，也不會收集信用卡或銀行資料。
+  本頁為<strong>模擬付款／測試流程</strong>，不會進行真實扣款，也不會收集信用卡或銀行資料。建單後請於 15 分鐘內付款，逾期自動取消並釋放庫存。
 </div>
 
 {% if groups %}
@@ -74,7 +75,7 @@
                 <div class="small text-secondary">商家：{{ current_order.merchant_name }}</div>
               {% endif %}
               {% if current_order.created_at %}
-                <div class="small text-secondary">建立時間：{{ current_order.created_at }}</div>
+                <div class="small text-secondary">建立時間：{{ current_order.created_at|local_time }}</div>
               {% endif %}
             </div>
             <div class="d-flex flex-wrap gap-2">
@@ -86,6 +87,7 @@
               <span class="badge {{ 'text-bg-success' if current_order.preparation_status == 'ready' else 'text-bg-secondary' }}">
                 {{ current_order.preparation_label }}
               </span>
+              {{ pickup(current_order) }}
             </div>
           </div>
 
@@ -102,7 +104,10 @@
 
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
             <div class="text-secondary">訂單總額：<span class="fw-bold text-primary">NT${{ current_order.total }}</span></div>
-            {% if current_order.payment_status == 'paid' %}
+            {{ cancel(current_order, "checkout") }}
+            {% if current_order.closed_reason %}
+              <span class="text-secondary">訂單已關閉</span>
+            {% elif current_order.payment_status == 'paid' %}
               <div class="alert alert-success mb-0 py-2 px-3" role="alert">付款成功，訂單已成立。</div>
             {% elif not current_order.merchant_linked %}
               <span class="text-secondary">店家暫停接單，暫時無法付款。</span>

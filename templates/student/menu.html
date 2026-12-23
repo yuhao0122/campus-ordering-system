@@ -34,13 +34,16 @@
               <p class="card-text small text-secondary">尚無商品描述</p>
             {% endif %}
 
-            {% if product.is_available %}
+            {% if product.stock == 0 %}
+              <span class="badge text-bg-secondary mt-auto align-self-start">已售完</span>
+            {% elif product.is_available %}
+              {% if product.stock is not none %}<p class="small">剩餘 {{ product.stock }} 份</p>{% endif %}
               <form class="mt-auto" method="post" action="{{ url_for('add_to_cart') }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="product_id" value="{{ product.id }}">
                 <label class="form-label small" for="quantity-{{ product.id }}">數量</label>
                 <div class="input-group">
-                  <input class="form-control" id="quantity-{{ product.id }}" type="number" name="quantity" value="1" min="1" step="1" required>
+                  <input class="form-control" id="quantity-{{ product.id }}" type="number" name="quantity" value="1" min="1" {% if product.stock is not none %}max="{{ product.stock }}"{% endif %} step="1" required>
                   <button class="btn btn-primary text-nowrap" type="submit">加入購物車</button>
                 </div>
               </form>

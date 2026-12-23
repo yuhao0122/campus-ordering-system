@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/pickup.html" import pickup, cancel with context %}
 
 {% block title %}商家訂單｜校園點餐系統{% endblock %}
 
@@ -8,6 +9,15 @@
   <p class="text-secondary mb-0">查看本店的學生訂單，付款完成後即可接單備餐。</p>
 </div>
 
+{% macro minutes(value) %}
+  <input class="form-control form-control-sm" style="width: 5rem" aria-label="備餐分鐘數"
+         type="number" min="0" max="1440" name="minutes" value="{{ value }}" required> 分鐘
+{% endmacro %}
+<form class="d-flex align-items-center gap-2 mb-3 flex-wrap" method="post" action="{{ url_for('merchant_minutes') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  本店預設備餐時間 {{ minutes(default_minutes) }}
+  <button class="btn btn-sm btn-outline-primary">儲存預設</button>
+</form>
 <section id="live-orders">
 {% if orders %}
   {% set actions = {
@@ -52,14 +62,25 @@
                 {{ order.preparation_label }}
               </span>
             </td>
-            <td>{{ order.created_at }}</td>
+            <td>{{ order.created_at|local_time }}</td>
             <td class="text-nowrap">
-              {% if order.payment_status != 'paid' %}
+              {{ pickup(order) }}
+              {% if order.closed_reason %}
+                <span class="small text-secondary">訂單已關閉</span>
+              {% elif order.payment_status != 'paid' %}
                 <span class="small text-secondary">等待付款</span>
               {% elif order.next_preparation_status %}
-                <form method="post" action="{{ url_for('merchant_update_preparation', order_id=order.order_id) }}">
+                {% if order.preparation_status == 'preparing' %}
+                  <form class="d-flex align-items-center gap-1 mb-2" method="post" action="{{ url_for('merchant_minutes', order_id=order.order_id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    {{ minutes(order.prep_minutes if order.prep_minutes is not none else default_minutes) }}
+                    <button class="btn btn-sm btn-outline-primary">調整總時長</button>
+                  </form>
+                {% endif %}
+                <form class="d-flex align-items-center gap-1" method="post" action="{{ url_for('merchant_update_preparation', order_id=order.order_id) }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <input type="hidden" name="target_status" value="{{ order.next_preparation_status }}">
+                  {% if order.preparation_status == 'pending' %}{{ minutes(default_minutes) }}{% endif %}
                   <button class="btn btn-sm btn-primary" type="submit">
                     {{ actions[order.next_preparation_status] }}
                   </button>
