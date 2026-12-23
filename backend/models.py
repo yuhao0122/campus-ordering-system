@@ -11,6 +11,19 @@ from flask import current_app, g
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATABASE = REPO_ROOT / "instance" / "campus_ordering.db"
 
+BUSINESS_LABELS = {"open": "營業中", "paused": "暫停接單", "closed": "已打烊"}
+
+
+def business_status(merchant_id):
+    return get_db().execute("SELECT business_status FROM merchants WHERE id=?", (merchant_id,)).fetchone()[0]
+
+
+def set_business_status(merchant_id, status):
+    if status not in BUSINESS_LABELS:
+        raise DomainError("無效的營業狀態。")
+    get_db().execute("UPDATE merchants SET business_status=? WHERE id=?", (status, merchant_id))
+
+
 PREPARATION_LABELS = {
     "pending": "待接單",
     "preparing": "備餐中",
@@ -58,6 +71,7 @@ def init_db():
     # Apply the same defaults to existing databases without changing old orders.
     for table, column, definition in (
         ("order_fulfillment", "cancelled_by", "TEXT CHECK(cancelled_by IN ('student','merchant'))"),
+        ("merchants", "business_status", "TEXT NOT NULL DEFAULT 'open' CHECK (business_status IN ('open','paused','closed'))"),
         ("merchants", "prep_minutes", "INTEGER NOT NULL DEFAULT 15 CHECK (prep_minutes BETWEEN 0 AND 1440)"),
         ("products", "stock", "INTEGER CHECK (stock IS NULL OR (typeof(stock)='integer' AND stock >= 0))"),
         ("orders", "accepted_at", "TEXT"),
@@ -78,9 +92,23 @@ def init_db():
     # PR-only databases recorded cancellation in fulfillment, without stock reservations.
     with db:
         db.execute("BEGIN IMMEDIATE")
+        # Import FrontUI's earlier cancellation/refund fields before issuing codes.
+        columns = {row[1] for row in db.execute("PRAGMA table_info(orders)")}
+        if "order_status" in columns:
+            changed |= bool(db.execute(
+                "UPDATE orders SET closed_reason='cancelled' "
+                "WHERE order_status='cancelled' AND closed_reason IS NULL"
+            ).rowcount)
+        if "refunded_at" in columns:
+            changed |= bool(db.execute(
+                "INSERT INTO order_fulfillment(order_id,merchant_id,refunded_at) "
+                "SELECT id,merchant_id,refunded_at FROM orders WHERE refunded_at IS NOT NULL "
+                "ON CONFLICT(order_id) DO UPDATE SET refunded_at=excluded.refunded_at,pickup_code=NULL "
+                "WHERE order_fulfillment.refunded_at IS NULL"
+            ).rowcount)
         synced = db.execute(
             "UPDATE orders SET closed_reason='cancelled' WHERE closed_reason IS NULL AND id IN "
-            "(SELECT order_id FROM order_fulfillment WHERE cancelled_at IS NOT NULL)"
+            "(SELECT order_id FROM order_fulfillment WHERE cancelled_at IS NOT NULL OR refunded_at IS NOT NULL)"
         ).rowcount
         issued = issue_missing_codes(db)
     return bool(added_users or added_fulfillment or changed or synced or issued)
@@ -162,7 +190,7 @@ def list_merchants():
 def list_products():
     rows = get_db().execute(
         "SELECT p.id, p.merchant_id, m.name merchant_name, p.name, p.description, p.price, "
-        "p.stock, p.image_url, p.is_available FROM products p JOIN merchants m ON m.id=p.merchant_id "
+        "p.image_url, m.business_status, p.stock, p.is_available FROM products p JOIN merchants m ON m.id=p.merchant_id "
         "JOIN users u ON u.merchant_id=m.id WHERE p.is_available=1 ORDER BY p.id"
     )
     return [_product_dict(row) for row in rows]
@@ -227,19 +255,29 @@ def get_or_create_cart(session_token):
 
 def add_cart_item(session_token, product_id, quantity):
     db = get_db()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _add_cart_item(db, session_token, product_id, quantity)
+
+
+def _add_cart_item(db, session_token, product_id, quantity):
     product = db.execute(
-        "SELECT p.stock, p.is_available FROM products p JOIN users u ON u.merchant_id=p.merchant_id WHERE p.id=?",
+        "SELECT p.is_available, p.stock, m.name, m.business_status FROM products p "
+        "JOIN merchants m ON m.id=p.merchant_id JOIN users u ON u.merchant_id=p.merchant_id WHERE p.id=?",
         (product_id,),
     ).fetchone()
     if product is None:
         raise DomainError("找不到指定商品。")
+    if product["business_status"] != "open":
+        raise DomainError(f"{product['name']}目前{BUSINESS_LABELS[product['business_status']]}。")
     if not product["is_available"]:
         raise DomainError("此商品已下架，無法加入購物車。")
     cart_id = get_or_create_cart(session_token)
-    existing = db.execute("SELECT quantity FROM cart_items WHERE cart_id=? AND product_id=?",
-                          (cart_id, product_id)).fetchone()
-    if product["stock"] is not None and quantity + (existing[0] if existing else 0) > product["stock"]:
-        raise DomainError("商品庫存不足，請調整數量。")
+    if product["stock"] is not None:
+        existing = db.execute("SELECT quantity FROM cart_items WHERE cart_id=? AND product_id=?",
+                              (cart_id, product_id)).fetchone()
+        if quantity + (existing[0] if existing else 0) > product["stock"]:
+            raise DomainError("商品庫存不足。")
     db.execute(
         "INSERT INTO cart_items(cart_id, product_id, quantity) VALUES (?, ?, ?) "
         "ON CONFLICT(cart_id, product_id) DO UPDATE SET quantity=quantity+excluded.quantity",
@@ -250,16 +288,24 @@ def add_cart_item(session_token, product_id, quantity):
 
 def update_cart_item(session_token, product_id, quantity):
     db = get_db()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        _update_cart_item(db, session_token, product_id, quantity)
+
+
+def _update_cart_item(db, session_token, product_id, quantity):
     item = db.execute(
-        "SELECT p.stock, p.is_available FROM cart_items ci JOIN carts c ON c.id=ci.cart_id "
-        "JOIN products p ON p.id=ci.product_id JOIN users u ON u.merchant_id=p.merchant_id "
+        "SELECT p.is_available, p.stock, ci.quantity, m.business_status FROM cart_items ci JOIN carts c ON c.id=ci.cart_id "
+        "JOIN products p ON p.id=ci.product_id JOIN merchants m ON m.id=p.merchant_id JOIN users u ON u.merchant_id=p.merchant_id "
         "WHERE c.session_token=? AND ci.product_id=?",
         (session_token, product_id),
     ).fetchone()
     if item is None:
         raise DomainError("購物車中沒有這項商品。")
+    if quantity > item["quantity"] and item["business_status"] != "open":
+        raise DomainError("店家目前無法接單。")
     if item["stock"] is not None and quantity > item["stock"]:
-        raise DomainError("商品庫存不足，請調整數量。")
+        raise DomainError("商品庫存不足。")
     if not item["is_available"]:
         raise DomainError("此商品已下架，請從購物車移除。")
     cursor = db.execute(
@@ -281,7 +327,7 @@ def remove_cart_item(session_token, product_id):
 def _cart_rows(session_token):
     return get_db().execute(
         "SELECT c.id cart_id, ci.id item_id, p.merchant_id, m.name merchant_name, p.id product_id, "
-        "p.name, p.price unit_price, ci.quantity, p.is_available, u.id merchant_user_id "
+        "m.business_status, p.stock, p.name, p.price unit_price, ci.quantity, p.is_available, u.id merchant_user_id "
         "FROM carts c JOIN cart_items ci ON ci.cart_id=c.id JOIN products p ON p.id=ci.product_id "
         "JOIN merchants m ON m.id=p.merchant_id LEFT JOIN users u ON u.merchant_id=m.id "
         "WHERE c.session_token=? ORDER BY p.merchant_id, p.id",
@@ -292,7 +338,7 @@ def _cart_rows(session_token):
 def _checkout_key(rows):
     # The same snapshot has one key on all devices. AUTOINCREMENT item IDs
     # distinguish a new purchase even when its contents match an earlier one.
-    snapshot = json.dumps([tuple(row) for row in rows])
+    snapshot = json.dumps([[row[k] for k in row.keys() if k not in ("business_status", "stock")] for row in rows])
     return hashlib.sha256(snapshot.encode()).hexdigest()
 
 
@@ -304,6 +350,7 @@ def get_cart_summary(session_token):
         subtotal = row["unit_price"] * row["quantity"]
         group = groups.setdefault(row["merchant_id"], {
             "merchant_id": row["merchant_id"], "merchant_name": row["merchant_name"],
+            "business_status": row["business_status"],
             "merchant_linked": row["merchant_user_id"] is not None, "items": [], "subtotal": 0,
         })
         group["items"].append({"merchant_id": row["merchant_id"], "product_id": row["product_id"], "name": row["name"], "unit_price": row["unit_price"], "quantity": row["quantity"], "subtotal": subtotal})
@@ -323,8 +370,14 @@ def create_orders_from_cart(session_token, idempotency_key):
         rows = _cart_rows(session_token)
         if not rows:
             raise DomainError("購物車是空的，無法建立訂單。")
-        if any(row["merchant_user_id"] is None for row in rows):
-            raise DomainError("購物車內有店家暫停接單，請移除該店商品後再結帳。")
+        blocked = {}
+        for row in rows:
+            status = row["business_status"] if row["merchant_user_id"] else "paused"
+            if status != "open":
+                blocked[row["merchant_name"]] = BUSINESS_LABELS[status]
+        if blocked:
+            names = "、".join(f"{name}（{label}）" for name, label in blocked.items())
+            raise DomainError(f"無法接單：{names}。請移除相關商品或稍後再試。")
         if any(not row["is_available"] for row in rows):
             raise DomainError("購物車內有商品已下架，請移除後再結帳。")
         if idempotency_key != _checkout_key(rows):
@@ -343,7 +396,7 @@ def create_orders_from_cart(session_token, idempotency_key):
             ).lastrowid
             created.append((order_id, merchant_id, total))
             for item in items:
-                stock = db.execute("SELECT stock FROM products WHERE id=?", (item["product_id"],)).fetchone()[0]
+                stock = item["stock"]
                 if stock is not None:
                     if stock < item["quantity"]:
                         raise DomainError(f"{item['name']} 庫存不足，剩餘 {stock} 份。")
