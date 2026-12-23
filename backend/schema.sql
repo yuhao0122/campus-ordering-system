@@ -85,3 +85,16 @@ CREATE TABLE IF NOT EXISTS users (
     CHECK ((role='student' AND student_number IS NOT NULL AND owner_token IS NOT NULL AND merchant_id IS NULL)
         OR (role='merchant' AND student_number IS NULL AND owner_token IS NULL AND merchant_id IS NOT NULL))
 );
+
+CREATE TABLE IF NOT EXISTS order_fulfillment (
+    order_id INTEGER PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+    merchant_id INTEGER NOT NULL REFERENCES merchants(id),
+    pickup_code TEXT CHECK(length(pickup_code)=6),
+    failures INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    picked_up_at TEXT,
+    cancelled_at TEXT,
+    cancelled_by TEXT CHECK(cancelled_by IN ('student','merchant')),
+    refunded_at TEXT,
+    UNIQUE(merchant_id, pickup_code)
+);

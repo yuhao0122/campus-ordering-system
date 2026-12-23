@@ -48,10 +48,12 @@ py -m venv .venv
 | GET | `/orders` | 我的訂單，顯示此學生帳號的所有訂單 |
 | POST | `/orders/create` | `idempotency_key` |
 | POST | `/payment/mock` | `order_id` |
+| POST | `/orders/<id>/cancel` | 學生確認取消自己的待接單訂單，傳入 `confirm=yes` |
+| POST | `/merchant/orders/<id>/cancel` | 商家確認取消本店尚未接單的訂單，傳入 `confirm=yes`。已付款時模擬全額退款並停用取餐碼。 |
+| POST | `/merchant/orders/<id>/preparation` | 商家傳入 `target_status`，核銷另需 `pickup_code` |
 | GET/POST | `/merchant/products` | 商品列表；新增欄位 `name`, `price` |
 | POST | `/merchant/products/<id>/edit` | 編輯商品，欄位 `name`, `price` |
 | POST | `/merchant/products/<id>/availability` | 上下架商品，欄位 `is_available` 為 0 或 1 |
-| POST | `/orders/<order_id>/cancel` | 取消自己的未付款訂單 |
 | POST | `/merchant/minutes` | 設定本店預設備餐分鐘數 |
 | POST | `/merchant/orders/<order_id>/minutes` | 調整備餐中訂單的總時長 |
 | GET | `/merchant/orders` | 登入商家的訂單 |
@@ -72,6 +74,14 @@ py -m venv .venv
 - 新訂單建單後保留庫存 15 分鐘。期限內學生可取消自己的未付款訂單。到期後不能付款，下一次登入中的請求（包括訂單輪詢）會關閉逾期訂單。取消和逾期只回補一次曾扣除且目前仍限量的庫存。舊訂單不追溯扣庫存或套用期限。
 
 商品下架後會從學生菜單隱藏，已加入購物車的下架商品需先移除才能結帳。訂單明細會保存下單時的商品名稱、單價及數量。學生登出後重新登入可找回購物車與訂單。
+
+### 取餐與取消
+
+既有資料庫先執行上方 `migrate-db`。升級會為已付款且尚未取餐的訂單補碼，可重複執行。
+
+- 付款後，在「結帳」或「我的訂單」看每筆訂單的六位取餐碼，開頭的 0 也要輸入。商家標記可取餐後，向學生核對並輸入取餐碼。連錯 5 次需等 60 秒，成功後立即失效。
+- 學生可在「結帳」或「我的訂單」、商家可在「商家訂單」展開「取消訂單」並確認。雙方都只能取消待接單訂單，接單後不得取消。各店拆單分別處理。取消時一併回補限量庫存，已付款時同步模擬全額退款並作廢取餐碼。
+- 歷史交易保留原始付款及備餐欄位。以 `orders.closed_reason` 判斷取消與逾期，`order_fulfillment` 保存取消人、退款與核銷時間。資料庫使用 UTC，畫面顯示伺服器本機時間。
 
 在連到同一份 SQLite 資料庫的裝置上，同一學生帳號共用購物車。若另一裝置修改內容或商家調整價格，請重新確認結帳頁的商品與金額。相同購物車內容重複送出只會建立一批訂單，重新加購相同商品則可再次結帳。
 
